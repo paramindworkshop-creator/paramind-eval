@@ -1,0 +1,18 @@
+{
+  "name": "PARAMIND | نظام التقييم والمتابعة الشاملة",
+  "short_name": "Paramind M&E",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0e061b",
+  "theme_color": "#120822",
+  "dir": "rtl",
+  "lang": "ar",
+  "icons": [
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
