@@ -1,26 +1,27 @@
 {
-  "name": "PARAMIND OS | المنظومة المؤسسية والتقييم الشامل",
-  "short_name": "PARAMIND",
+  "name": "PARAMIND OS | منظومة الإدارة والجودة والتدريب",
+  "short_name": "PARAMIND OS",
+  "description": "المنظومة التشغيلية الموحدة لمبادرة PARAMIND — معرفة بلا حدود.. إنسان بلا قيود",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
-  "orientation": "portrait",
+  "orientation": "any",
   "background_color": "#0b0416",
-  "theme_color": "#150525",
+  "theme_color": "#1a0d30",
   "dir": "rtl",
   "lang": "ar",
   "icons": [
     {
       "src": "icon-512.png",
-      "sizes": "512x512",
+      "sizes": "192x192",
       "type": "image/png",
-      "purpose": "any"
+      "purpose": "any maskable"
     },
     {
       "src": "icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "maskable"
+      "purpose": "any maskable"
     }
   ]
 }

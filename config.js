@@ -1,3 +1,6 @@
 window.PARAMIND_CONFIG = {
-  GAS_URL: "https://script.google.com/macros/s/AKfycbyVynejPOZ8gBLvjvNEjQQX31ZOgl8xOEO0jrduQS9Qy5g9IIDnR1PTav_Ep6DwQbVivw/exec"
+  GAS_URL: "https://script.google.com/macros/s/AKfycbxtxo5KtMHHl360d1jH_fOoImFHGfsV4htLY_JZTSVXm4JrgFSAqHM1kGlkToVyZMnz/exec",
+  APP_VERSION: "4.2.0",
+  ORG_NAME: "مبادرة PARAMIND",
+  ORG_SLOGAN: "معرفة بلا حدود.. إنسان بلا قيود"
 };
