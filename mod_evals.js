@@ -1,5 +1,5 @@
 // ============================================================================
-// PARAMIND OS v4.2 — mod_evals.js (FIXED)
+// PARAMIND OS v4.2 — mod_evals.js (FIXED & HARDENED)
 // المهمة: استمارة تقييم الورش (23+4) بتبرير إلزامي < 4 + حفظ مسودة تلقائي
 // ============================================================================
 
@@ -25,6 +25,18 @@
   function safeParse(str, fb) {
     if (typeof str === 'object' && str !== null) return str;
     try { return JSON.parse(String(str || '')); } catch (e) { return fb; }
+  }
+
+  function normDateInput(val) {
+    const s = String(val || '').trim();
+    return s.length >= 10 ? s.slice(0, 10) : s;
+  }
+
+  function statusBadgeHtml(st) {
+    const s = String(st || 'PENDING_REVIEW').toUpperCase();
+    if (s === 'APPROVED') return '<span class="badge b-ok">معتمد رسمياً</span>';
+    if (s === 'REVIEWED') return '<span class="badge b-info">تمت المراجعة</span>';
+    return '<span class="badge b-warn">قيد المراجعة</span>';
   }
 
   // تطبيع موحّد يدعم { score: 5, note: '' } أو الرقم المباشر 5
@@ -65,17 +77,17 @@
   function saveDraft() {
     if (editingEvalId) return; // لا نكتب مسودة فوق وضع تعديل سجل سابق
     try {
-      const val = (id) => (document.getElementById(id) ? document.getElementById(id).value : (draftMeta[id] || ''));
+      const val = (id, key) => (document.getElementById(id) ? document.getElementById(id).value : (draftMeta[key] || ''));
       draftMeta = {
-        wsId: val('we-ws-id'),
-        wsTitle: val('we-ws-title'),
-        wsDate: val('we-ws-date'),
-        trainerName: val('we-trainer'),
-        facilitatorName: val('we-facilitator'),
-        location: val('we-location'),
-        workshopType: val('we-type'),
-        specialActivities: val('we-activities'),
-        qSystemId: val('we-qid')
+        wsId: val('we-ws-id', 'wsId'),
+        wsTitle: val('we-ws-title', 'wsTitle'),
+        wsDate: val('we-ws-date', 'wsDate'),
+        trainerName: val('we-trainer', 'trainerName'),
+        facilitatorName: val('we-facilitator', 'facilitatorName'),
+        location: val('we-location', 'location'),
+        workshopType: val('we-type', 'workshopType'),
+        specialActivities: val('we-activities', 'specialActivities'),
+        qSystemId: val('we-qid', 'qSystemId')
       };
       localStorage.setItem(DRAFT_KEY, JSON.stringify({
         scores: draftScores,
@@ -124,7 +136,7 @@
       const avgs = calcLiveAvgs();
       const editRec = editingEvalId ? state.workshopEvals.find(x => String(x.evalId) === editingEvalId) : null;
       const m = editRec ? {
-        wsId: editRec.wsId, wsTitle: editRec.wsTitle, wsDate: editRec.wsDate,
+        wsId: editRec.wsId, wsTitle: editRec.wsTitle, wsDate: normDateInput(editRec.wsDate),
         trainerName: editRec.trainerName, facilitatorName: editRec.facilitatorName,
         location: editRec.location, workshopType: editRec.workshopType,
         specialActivities: editRec.specialActivities, qSystemId: editRec.qSystemId
@@ -169,11 +181,11 @@
                   <label>اختر الورشة من الجدول *</label>
                   <select id="we-ws-id" onchange="PM.pages.workshop_eval.onPickWorkshop()" ${editRec ? 'disabled' : ''}>
                     <option value="">-- اختر الورشة --</option>
-                    ${state.workshops.map(w => `<option value="${esc(w.wsId)}" ${(m.wsId === w.wsId) ? 'selected' : ''}>${esc(w.wsId)} — ${esc(w.title)} (${esc(w.date)})</option>`).join('')}
+                    ${state.workshops.map(w => `<option value="${esc(w.wsId)}" ${(m.wsId === w.wsId) ? 'selected' : ''}>${esc(w.wsId)} — ${esc(w.title)} (${esc(normDateInput(w.date))})</option>`).join('')}
                   </select>
                 </div>
                 <div class="field"><label>عنوان الورشة *</label><input type="text" id="we-ws-title" required value="${esc(m.wsTitle || '')}" oninput="PM.pages.workshop_eval.onMetaChange()" /></div>
-                <div class="field"><label>تاريخ الورشة *</label><input type="date" id="we-ws-date" required value="${esc(m.wsDate || '')}" oninput="PM.pages.workshop_eval.onMetaChange()" /></div>
+                <div class="field"><label>تاريخ الورشة *</label><input type="date" id="we-ws-date" required value="${esc(normDateInput(m.wsDate))}" oninput="PM.pages.workshop_eval.onMetaChange()" /></div>
                 <div class="field"><label>المدرب</label><input type="text" id="we-trainer" value="${esc(m.trainerName || '')}" oninput="PM.pages.workshop_eval.onMetaChange()" /></div>
                 <div class="field"><label>الميسّر الأساسي</label><input type="text" id="we-facilitator" value="${esc(m.facilitatorName || '')}" oninput="PM.pages.workshop_eval.onMetaChange()" /></div>
                 <div class="field"><label>مكان/منصة الانعقاد</label><input type="text" id="we-location" value="${esc(m.location || 'Google Meet')}" oninput="PM.pages.workshop_eval.onMetaChange()" /></div>
@@ -194,7 +206,7 @@
                       const noteVal = String((raw && typeof raw === 'object' ? raw.note : '') || '');
                       const needNote = scVal > 0 && scVal < 4;
                       return `
-                        <div style="padding:10px 0;border-top:1px solid var(--border-soft);">
+                        <div id="q-row-${esc(q.id)}" style="padding:10px 0;border-top:1px solid var(--border-soft);">
                           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
                             <div style="flex:1;min-width:240px;font-size:13.5px;font-weight:700;">
                               <span class="badge b-gold">${esc(q.id)}</span> ${esc(q.text)}
@@ -262,11 +274,11 @@
                 <tbody>
                   ${state.workshopEvals.length ? state.workshopEvals.slice().reverse().map(ev => `
                     <tr>
-                      <td><b>${esc(ev.wsTitle)}</b><br><span class="muted mono" style="font-size:11px;">${esc(ev.wsId)} • ${esc(ev.wsDate)}</span></td>
+                      <td><b>${esc(ev.wsTitle)}</b><br><span class="muted mono" style="font-size:11px;">${esc(ev.wsId)} • ${esc(normDateInput(ev.wsDate))}</span></td>
                       <td>${esc(ev.evaluatorName)}<br><span class="muted" style="font-size:11px;">${esc(String(ev.submittedAt || '').slice(0, 16).replace('T', ' '))}</span></td>
                       <td>${esc(ev.sec1Avg)}</td><td>${esc(ev.sec2Avg)}</td><td>${esc(ev.sec3Avg)}</td>
                       <td><span class="badge b-gold">${esc(ev.overallAvg)} / 5</span></td>
-                      <td><span class="badge ${ev.status === 'APPROVED' ? 'b-ok' : 'b-warn'}">${esc(ev.status)}</span></td>
+                      <td>${statusBadgeHtml(ev.status)}</td>
                       <td>
                         <div style="display:flex;gap:5px;flex-wrap:wrap;">
                           <button class="btn btn-outline btn-sm" onclick="PM.pages.workshop_eval.viewEval('${esc(ev.evalId)}')">👁️</button>
@@ -289,9 +301,13 @@
       const w = state.workshops.find(x => String(x.wsId) === String(wsId));
       if (!w) return;
       document.getElementById('we-ws-title').value = w.title || '';
-      document.getElementById('we-ws-date').value = w.date || '';
-      document.getElementById('we-trainer').value = w.trainerName + (w.coTrainerName ? ' و ' + w.coTrainerName : '');
-      document.getElementById('we-facilitator').value = PM.getUserName(w.facilitatorUid);
+      document.getElementById('we-ws-date').value = normDateInput(w.date);
+      document.getElementById('we-trainer').value = (w.trainerName || '') + (w.coTrainerName ? ' و ' + w.coTrainerName : '');
+      document.getElementById('we-facilitator').value = w.facilitatorUid ? PM.getUserName(w.facilitatorUid) : (w.facilitatorName || '');
+      const qidEl = document.getElementById('we-qid');
+      if (qidEl && !qidEl.value && (w.qSystemId || w.qId)) {
+        qidEl.value = w.qSystemId || w.qId;
+      }
       saveDraft();
     },
     setScore(qId, score) {
@@ -373,8 +389,29 @@
     },
     async submitForm(e) {
       e.preventDefault();
+
+      // تحقق فوري قبل الإرسال للسحابة
+      const scaleQs = (state.evalQuestions || []).filter(q => secKey(q.section) !== 'OPEN');
+      for (let i = 0; i < scaleQs.length; i++) {
+        const q = scaleQs[i];
+        const raw = draftScores[q.id];
+        const sc = Number(raw && typeof raw === 'object' ? raw.score : raw);
+        const note = String((raw && typeof raw === 'object' ? raw.note : '') || '').trim();
+        if (!sc || sc < 1 || sc > 5) {
+          toast('يرجى تحديد درجة التقييم للمعيار (' + q.id + ').', 'warn');
+          document.getElementById('q-row-' + q.id)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          return;
+        }
+        if (sc < 4 && !note) {
+          toast('التقييم أقل من 4 نجوم للمعيار (' + q.id + ') يتطلب كتابة تبرير واضح.', 'warn');
+          const inp = document.getElementById('note-inp-' + q.id);
+          if (inp) { inp.scrollIntoView({ behavior: 'smooth', block: 'center' }); inp.focus(); }
+          return;
+        }
+      }
+
       const btn = document.getElementById('btn-we-submit');
-      btn.disabled = true;
+      if (btn) btn.disabled = true;
 
       const payload = {
         evalId: editingEvalId || undefined,
@@ -410,7 +447,8 @@
         PM.navigate('workshop_eval');
       } catch (err) {
         toast(err.message, 'err');
-        btn.disabled = false;
+      } finally {
+        if (btn) btn.disabled = false;
       }
     },
     async deleteEval(evalId) {

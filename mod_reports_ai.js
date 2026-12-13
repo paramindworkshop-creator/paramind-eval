@@ -1,5 +1,5 @@
 // ============================================================================
-// PARAMIND OS v4.2 — mod_reports_ai.js (FIXED v2)
+// PARAMIND OS v4.2 — mod_reports_ai.js (FIXED & COMPLETE)
 // المهمة: التقارير الـ 3 (الحضور المستقل، تقييم M&E المجمّع، التنفيذي Gemini AI)
 // ============================================================================
 
@@ -15,10 +15,21 @@
   let attParsed = null;
   let aiResult = null;
   let archiveList = [];
+  let archiveSearch = '';
+  let isSavingReport = false;
+
+  function stripBidi(s) {
+    return String(s || '').replace(/[\u200B-\u200F\u202A-\u202E\uFEFF]/g, '');
+  }
+
+  function isTrueFlag(v) {
+    return v === true || String(v || '').trim().toUpperCase() === 'TRUE' || v === 1;
+  }
 
   function getSelectedWs() {
-    if (!selectedWsId && state.workshops.length) selectedWsId = state.workshops[0].wsId;
-    return state.workshops.find(w => String(w.wsId) === String(selectedWsId)) || null;
+    const list = state.workshops || [];
+    if (!selectedWsId && list.length) selectedWsId = list[0].wsId;
+    return list.find(w => String(w.wsId) === String(selectedWsId)) || null;
   }
 
   function safeJson(v, fb) {
@@ -44,7 +55,7 @@
 
   function normDigits(str) {
     const ar = '٠١٢٣٤٥٦٧٨٩', fa = '۰۱۲۳۴۵۶۷۸۹';
-    return String(str || '').replace(/[٠-٩۰-۹]/g, ch => {
+    return stripBidi(str).replace(/[٠-٩۰-۹]/g, ch => {
       const i = ar.indexOf(ch); if (i !== -1) return String(i);
       const j = fa.indexOf(ch); if (j !== -1) return String(j);
       return ch;
@@ -61,7 +72,7 @@
   }
 
   function cleanValidEmailToken(raw) {
-    const s = String(raw || '').trim().toLowerCase().replace(/\s+/g, '');
+    const s = stripBidi(raw).trim().toLowerCase().replace(/\s+/g, '');
     const placeholders = ['', '-', '--', '..', '...', '—', 'بدون', 'لا يوجد', 'لايوجد', 'none', 'n/a', 'null', 'na'];
     if (placeholders.includes(s) || s.indexOf('@') === -1 || s.indexOf('.') === -1) return '';
     return s;
@@ -74,15 +85,46 @@
 
   function isTestRow(name, email, opinion) {
     const testTokens = ['تجربة', 'تجربه', 'تست', 'test', 'testing', 'اختبار'];
-    const fields = [name, email, opinion].map(x => String(x || '').trim().toLowerCase());
+    const fields = [name, email, opinion].map(x => stripBidi(x).trim().toLowerCase());
     return fields.some(f => testTokens.some(tok => f === tok || f.startsWith(tok + ' ') || f.endsWith(' ' + tok)));
+  }
+
+  function parseCsvFallback(text) {
+    const lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/).filter(l => l.trim());
+    if (!lines.length) return [];
+    const sep = (lines[0].split(';').length > lines[0].split(',').length) ? ';' : ',';
+    const splitLine = (line) => {
+      const out = [];
+      let cur = '', inQ = false;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (ch === '"') {
+          if (inQ && line[i + 1] === '"') { cur += '"'; i++; }
+          else inQ = !inQ;
+        } else if (ch === sep && !inQ) {
+          out.push(cur.trim());
+          cur = '';
+        } else {
+          cur += ch;
+        }
+      }
+      out.push(cur.trim());
+      return out;
+    };
+    const headers = splitLine(lines[0]).map((h, i) => h || ('عمود_' + (i + 1)));
+    return lines.slice(1).map(l => {
+      const cells = splitLine(l);
+      const obj = {};
+      headers.forEach((h, i) => { obj[h] = cells[i] !== undefined ? cells[i] : ''; });
+      return obj;
+    });
   }
 
   function isMostlyNumericCol(headerName) {
     if (!headerName || !attRawRows.length) return false;
     let checked = 0, numeric = 0;
     for (let i = 0; i < Math.min(15, attRawRows.length); i++) {
-      const v = String(attRawRows[i][headerName] || '').trim();
+      const v = stripBidi(attRawRows[i][headerName] || '').trim();
       if (!v) continue;
       checked++;
       if (parseScore1to5(v) > 0) numeric++;
@@ -143,7 +185,9 @@
             ${isMgmt ? `
               <div style="min-width:250px;max-width:100%;">
                 <select id="rep-ws-select" onchange="PM.pages.reports_ai.onPickWs(this.value)">
-                  ${state.workshops.map(w => `<option value="${esc(w.wsId)}" ${ws && w.wsId === ws.wsId ? 'selected' : ''}>${esc(w.wsId)} — ${esc(w.title)}</option>`).join('')}
+                  ${(state.workshops || []).length
+                    ? (state.workshops || []).map(w => `<option value="${esc(w.wsId)}" ${ws && w.wsId === ws.wsId ? 'selected' : ''}>${esc(w.wsId)} — ${esc(w.title)}</option>`).join('')
+                    : '<option value="">-- لا توجد ورش مسجلة --</option>'}
                 </select>
               </div>
             ` : ''}
@@ -166,7 +210,11 @@
       if (repTab === 'archive') this.loadArchive(false);
     },
     setTab(t) { repTab = t; PM.navigate('reports_ai'); },
-    onPickWs(id) { selectedWsId = id; PM.navigate('reports_ai'); },
+    onPickWs(id) {
+      selectedWsId = id;
+      aiResult = null;
+      PM.navigate('reports_ai');
+    },
     renderTabBody(ws, meEvals) {
       if (repTab === 'audience') return this.renderAudienceTab(ws);
       if (repTab === 'me_agg') return this.renderMeAggTab(ws, meEvals);
@@ -265,12 +313,23 @@
     },
     handleAttFile(evt) {
       const file = evt.target.files[0];
+      evt.target.value = '';
       if (!file) return;
+      const isCsv = /\.csv$/i.test(file.name);
       const reader = new FileReader();
       reader.onload = (e) => {
         try {
-          const wb = XLSX.read(new Uint8Array(e.target.result), { type: 'array' });
-          const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '', raw: false });
+          let rows = [];
+          if (typeof XLSX !== 'undefined') {
+            const wb = XLSX.read(new Uint8Array(e.target.result), { type: 'array' });
+            rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '', raw: false });
+          } else if (isCsv) {
+            const dec = new TextDecoder('utf-8');
+            rows = parseCsvFallback(dec.decode(new Uint8Array(e.target.result)));
+          } else {
+            toast('مكتبة Excel قيد التحميل — استخدم ملف CSV أو انتظر لحظة.', 'warn');
+            return;
+          }
           if (!rows.length) { toast('الملف فارغ!', 'warn'); return; }
           attRawRows = rows;
           attHeaders = Object.keys(rows[0]);
@@ -295,10 +354,10 @@
       const gens = [], styles = [], orgs = [];
 
       attRawRows.forEach((r, idx) => {
-        const name = String(cName ? (r[cName] || '') : '').trim();
-        const rawEmail = String(cEmail ? (r[cEmail] || '') : '').trim();
-        const rawPhone = String(cPhone ? (r[cPhone] || '') : '').trim();
-        const opinion = String(cOp ? (r[cOp] || '') : '').trim();
+        const name = stripBidi(cName ? (r[cName] || '') : '').trim();
+        const rawEmail = stripBidi(cEmail ? (r[cEmail] || '') : '').trim();
+        const rawPhone = stripBidi(cPhone ? (r[cPhone] || '') : '').trim();
+        const opinion = stripBidi(cOp ? (r[cOp] || '') : '').trim();
 
         if (attSkipTests && isTestRow(name, rawEmail, opinion)) {
           skippedTests++;
@@ -316,7 +375,7 @@
         if (seenKeys[dedupeKey]) return;
         seenKeys[dedupeKey] = true;
 
-        const nahno = String(cNahno ? (r[cNahno] || '') : '').trim();
+        const nahno = stripBidi(cNahno ? (r[cNahno] || '') : '').trim();
         if (nahno.indexOf('نعم') !== -1 || nahno.toLowerCase() === 'yes') nahnoCount++;
 
         const g = parseScore1to5(cGen ? r[cGen] : ''); if (g > 0) gens.push(g);
@@ -328,13 +387,13 @@
           email: validEmail || rawEmail,
           phone: rawPhone,
           nahno: nahno || '—',
-          code: String(cCode ? (r[cCode] || '') : '').trim(),
+          code: stripBidi(cCode ? (r[cCode] || '') : '').trim(),
           gen: g || '',
           style: s || '',
           org: o || '',
           opinion: opinion,
-          takeaway: String(cTake ? (r[cTake] || '') : '').trim(),
-          suggestion: String(cSug ? (r[cSug] || '') : '').trim()
+          takeaway: stripBidi(cTake ? (r[cTake] || '') : '').trim(),
+          suggestion: stripBidi(cSug ? (r[cSug] || '') : '').trim()
         });
       });
 
@@ -478,7 +537,10 @@
       const openQs = qs.filter(q => secKey(q.section) === 'OPEN');
       const qualBoxes = evals.map((ev, i) => {
         const op = safeJson(ev.openJson || ev.section4Json, {});
-        const lines = openQs.map(q => `<div><b>${esc(q.text)}</b> <span>${esc(op[q.id] || 'لا يوجد')}</span></div>`).join('');
+        const lines = openQs.map(q => {
+          const ans = op[q.id] !== undefined ? op[q.id] : op[q.text];
+          return `<div><b>${esc(q.text)}</b> <span>${esc(ans || 'لا يوجد')}</span></div>`;
+        }).join('');
         return `<div style="border:1px solid #cbd5e1;border-radius:10px;padding:10px 12px;margin-bottom:10px;background:#f8fafc;">
           <div style="font-weight:800;color:#7c3aed;margin-bottom:4px;">المقيّم (${i + 1}): ${esc(ev.evaluatorName)}</div>
           <div style="font-size:12px;line-height:1.7;">${lines}</div>
@@ -552,7 +614,7 @@
     },
     async runAiAnalysis() {
       const ws = getSelectedWs();
-      if (!ws) return;
+      if (!ws) { toast('يرجى اختيار ورشة أولاً.', 'warn'); return; }
       const useAtt = Boolean(document.getElementById('ai-use-att')?.checked) && attParsed;
       const useMe = Boolean(document.getElementById('ai-use-me')?.checked);
       const meEvals = getWsMeEvals(ws);
@@ -616,7 +678,7 @@
         <ul style="font-size:13px;line-height:1.8;">${(ai.keyImpacts || []).concat(ai.strengths || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul>
         <div class="sec-h">4. التوصيات التنفيذية والمواضيع المقترحة</div>
         <ul style="font-size:13px;line-height:1.8;">${(ai.recommendations || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul>
-        <p style="font-size:12.5px;"><b>مواضيع مقترحة للخطة القادمة:</b> ${(ai.suggestedTopics || []).join(' • ')}</p>
+        <p style="font-size:12.5px;"><b>مواضيع مقترحة للخطة القادمة:</b> ${(ai.suggestedTopics || []).map(x => esc(x)).join(' • ')}</p>
         <div style="background:#f5f3ff;border:2px solid #7c3aed;border-radius:10px;padding:12px;margin-top:12px;">
           <strong style="color:#4c1d95;">القرار التنفيذي الختامي:</strong> ${esc(ai.executiveVerdict || fallbackText)}
         </div>
@@ -639,8 +701,9 @@
     },
 
     async saveReportToDb(reportType) {
+      if (isSavingReport) return;
       const ws = getSelectedWs();
-      if (!ws) return;
+      if (!ws) { toast('يرجى اختيار ورشة أولاً.', 'warn'); return; }
       if (reportType === 'AI_EXEC_PDF' && !aiResult) {
         toast('ولّد التقرير التنفيذي الذكي أولاً قبل الحفظ.', 'warn');
         return;
@@ -662,6 +725,7 @@
         qualitative: attParsed.qualitative.slice(0, 80)
       } : {};
 
+      isSavingReport = true;
       try {
         await api('saveExecutiveReport', {
           wsId: ws.wsId,
@@ -682,7 +746,67 @@
         });
         toast('تم حفظ وأرشفة التقرير باسم الورشة في قاعدة البيانات بنجاح ✅', 'ok');
         await loadModule('EXECUTIVE_REPORTS', true);
-      } catch (err) { toast(err.message, 'err'); }
+      } catch (err) {
+        toast(err.message, 'err');
+      } finally {
+        isSavingReport = false;
+      }
+    },
+
+    onSearchArchive(v) {
+      archiveSearch = v;
+      this.renderArchiveTable();
+    },
+
+    renderArchiveTable() {
+      const box = document.getElementById('rep-archive-box');
+      if (!box) return;
+      const u = state.currentUser;
+      const isMgmt = u.role === 'FOUNDER' || u.role === 'ME_LEADER';
+      const q = archiveSearch.trim().toLowerCase();
+
+      const visibleList = archiveList.filter(r => {
+        if (!isMgmt && !isTrueFlag(r.sharedWithTrainer)) return false;
+        if (!q) return true;
+        return String(r.wsTitle || '').toLowerCase().includes(q)
+          || String(r.wsId || '').toLowerCase().includes(q)
+          || String(r.trainerName || '').toLowerCase().includes(q)
+          || String(r.workshopDate || '').toLowerCase().includes(q);
+      });
+
+      const typeLbl = { AUDIENCE_PDF: 'تقرير الحضور والجمهور', ME_PDF: 'تقرير المقيّمين M&E', AI_EXEC_PDF: 'التقرير التنفيذي AI' };
+
+      box.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+          <span class="badge b-info">${visibleList.length} تقرير محفوظ</span>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <input type="text" style="max-width:230px;padding:6px 10px;" placeholder="🔍 بحث باسم الورشة أو الرمز..." value="${esc(archiveSearch)}" oninput="PM.pages.reports_ai.onSearchArchive(this.value)" />
+            <button type="button" class="btn btn-outline btn-sm" onclick="PM.pages.reports_ai.loadArchive(true)">🔄 تحديث الأرشيف</button>
+          </div>
+        </div>
+        ${visibleList.length ? `
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>النوع</th><th>الورشة</th><th>التاريخ</th><th>الحضور/نحنُ</th><th>الجمهور / M&E</th><th>مشاركة المدرب</th><th>إجراءات</th></tr></thead>
+              <tbody>
+                ${visibleList.map(r => `
+                  <tr>
+                    <td><span class="badge b-gold">${esc(typeLbl[r.reportType] || r.reportType)}</span></td>
+                    <td><b>${esc(r.wsTitle)}</b><br><span class="muted mono" style="font-size:11px;">${esc(r.wsId)}</span></td>
+                    <td>${esc(r.workshopDate)}</td>
+                    <td>${esc(r.uniqueCount)} (${esc(r.nahnoPct)}%)</td>
+                    <td>${esc(r.audienceAvg)} / ${esc(r.meAvg)}</td>
+                    <td>${isTrueFlag(r.sharedWithTrainer) ? '<span class="badge b-ok">مشترك</span>' : '<span class="badge b-info">إداري</span>'}</td>
+                    <td>
+                      <div style="display:flex;gap:5px;">
+                        <button type="button" class="btn btn-gold btn-sm" onclick="PM.pages.reports_ai.reprintSaved('${esc(r.reportId)}')">🖨️ طباعة PDF</button>
+                        ${u.role === 'FOUNDER' ? `<button type="button" class="btn btn-danger btn-sm" onclick="PM.pages.reports_ai.deleteSaved('${esc(r.reportId)}')">🗑️</button>` : ''}
+                      </div>
+                    </td>
+                  </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>` : '<p class="muted">لا توجد تقارير محفوظة مطابقة لعرضها.</p>'}`;
     },
 
     async loadArchive(force) {
@@ -690,34 +814,7 @@
       if (!box) return;
       try {
         archiveList = await loadModule('EXECUTIVE_REPORTS', force);
-        if (!archiveList.length) {
-          box.innerHTML = '<p class="muted">لا توجد تقارير محفوظة متاحة لعرضها.</p>';
-          return;
-        }
-        const typeLbl = { AUDIENCE_PDF: 'تقرير الحضور والجمهور', ME_PDF: 'تقرير المقيّمين M&E', AI_EXEC_PDF: 'التقرير التنفيذي AI' };
-        box.innerHTML = `
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th>النوع</th><th>الورشة</th><th>التاريخ</th><th>الحضور/نحنُ</th><th>الجمهور / M&E</th><th>مشاركة المدرب</th><th>إجراءات</th></tr></thead>
-              <tbody>
-                ${archiveList.map(r => `
-                  <tr>
-                    <td><span class="badge b-gold">${esc(typeLbl[r.reportType] || r.reportType)}</span></td>
-                    <td><b>${esc(r.wsTitle)}</b><br><span class="muted mono" style="font-size:11px;">${esc(r.wsId)}</span></td>
-                    <td>${esc(r.workshopDate)}</td>
-                    <td>${esc(r.uniqueCount)} (${esc(r.nahnoPct)}%)</td>
-                    <td>${esc(r.audienceAvg)} / ${esc(r.meAvg)}</td>
-                    <td>${r.sharedWithTrainer === true || String(r.sharedWithTrainer).toUpperCase() === 'TRUE' ? '<span class="badge b-ok">مشترك</span>' : '<span class="badge b-info">إداري</span>'}</td>
-                    <td>
-                      <div style="display:flex;gap:5px;">
-                        <button type="button" class="btn btn-gold btn-sm" onclick="PM.pages.reports_ai.reprintSaved('${esc(r.reportId)}')">🖨️ طباعة PDF</button>
-                        ${state.currentUser.role === 'FOUNDER' ? `<button type="button" class="btn btn-danger btn-sm" onclick="PM.pages.reports_ai.deleteSaved('${esc(r.reportId)}')">🗑️</button>` : ''}
-                      </div>
-                    </td>
-                  </tr>`).join('')}
-              </tbody>
-            </table>
-          </div>`;
+        this.renderArchiveTable();
       } catch (err) {
         box.innerHTML = `<div class="badge b-err">${esc(err.message)}</div>`;
       }
@@ -725,7 +822,7 @@
     reprintSaved(reportId) {
       const r = archiveList.find(x => String(x.reportId) === String(reportId));
       if (!r) return;
-      const ws = state.workshops.find(w => String(w.wsId) === String(r.wsId)) || { wsId: r.wsId, title: r.wsTitle, date: r.workshopDate, trainerName: r.trainerName, track: '' };
+      const ws = (state.workshops || []).find(w => String(w.wsId) === String(r.wsId)) || { wsId: r.wsId, title: r.wsTitle, date: r.workshopDate, trainerName: r.trainerName, track: '' };
       if (r.reportType === 'AUDIENCE_PDF') {
         this.printAudiencePdf(ws, safeJson(r.attendanceSummaryJson, {}), r);
       } else if (r.reportType === 'ME_PDF') {

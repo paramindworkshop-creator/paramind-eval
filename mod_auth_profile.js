@@ -1,5 +1,5 @@
 // ============================================================================
-// PARAMIND OS v4.2 — mod_auth_profile.js (FIXED)
+// PARAMIND OS v4.2 — mod_auth_profile.js (FIXED & HARDENED)
 // المهمة: تسجيل الدخول، مؤشر استعادة الجلسة، التحقق العام، والملف الشخصي
 // ============================================================================
 
@@ -10,6 +10,17 @@
   let sigCanvasCtx = null;
   let sigDrawing = false;
   let sigDirty = false;
+
+  function exportSafeSignatureDataUrl(canvas) {
+    let dataUrl = canvas.toDataURL('image/png');
+    if (dataUrl.length <= 45000) return dataUrl;
+    const tmp = document.createElement('canvas');
+    tmp.width = Math.round(canvas.width * 0.7);
+    tmp.height = Math.round(canvas.height * 0.7);
+    tmp.getContext('2d').drawImage(canvas, 0, 0, tmp.width, tmp.height);
+    dataUrl = tmp.toDataURL('image/png');
+    return dataUrl;
+  }
 
   window.PM.registerPage('_auth', {
     title: 'تسجيل الدخول',
@@ -289,8 +300,8 @@
                   <canvas id="profile-sig-canvas" class="sig-canvas" width="380" height="150"></canvas>
                 </div>
                 <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;">
-                  <button class="btn btn-gold btn-sm" onclick="PM.pages.profile.saveCanvasSig()">💾 حفظ التوقيع في السحابة</button>
-                  <button class="btn btn-outline btn-sm" onclick="PM.pages.profile.clearCanvas()">🧹 مسح اللوحة</button>
+                  <button type="button" id="btn-prof-sig-save" class="btn btn-gold btn-sm" onclick="PM.pages.profile.saveCanvasSig()">💾 حفظ التوقيع في السحابة</button>
+                  <button type="button" class="btn btn-outline btn-sm" onclick="PM.pages.profile.clearCanvas()">🧹 مسح اللوحة</button>
                   <label class="btn btn-outline btn-sm" style="margin:0;cursor:pointer;">
                     📤 رفع صورة توقيع
                     <input type="file" accept="image/*" class="hidden" onchange="PM.pages.profile.uploadSigImage(event)" />
@@ -299,7 +310,7 @@
               </div>
               <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;background:rgba(11,4,22,0.55);border:1px solid var(--border-soft);border-radius:14px;padding:16px;">
                 <div class="muted" style="margin-bottom:8px;">التوقيع المحفوظ حالياً في ملفك:</div>
-                ${mySig ? `<div style="background:#fff;padding:10px 18px;border-radius:10px;border:1px solid var(--gold);"><img src="${mySig}" style="max-height:95px;max-width:260px;" /></div>` : '<span class="badge b-warn">لم يتم حفظ توقيع بعد</span>'}
+                ${mySig ? `<div style="background:#fff;padding:10px 18px;border-radius:10px;border:1px solid var(--gold);"><img src="${esc(mySig)}" style="max-height:95px;max-width:260px;" /></div>` : '<span class="badge b-warn">لم يتم حفظ توقيع بعد</span>'}
               </div>
             </div>
           </div>
@@ -381,13 +392,19 @@
         toast('ارسم توقيعك أو ارفع صورة أولاً قبل الحفظ.', 'warn');
         return;
       }
-      const dataUrl = canvas.toDataURL('image/png');
+      const btn = document.getElementById('btn-prof-sig-save');
+      if (btn) btn.disabled = true;
+      const dataUrl = exportSafeSignatureDataUrl(canvas);
       try {
         const res = await api('saveSignature', { imageDataUrl: dataUrl });
         if (res.signature) state.signatures[res.uid] = res.signature;
         toast('تم حفظ توقيعك الإلكتروني واعتماده بنجاح ✅', 'ok');
         PM.navigate('profile');
-      } catch (e) { toast(e.message, 'err'); }
+      } catch (e) {
+        toast(e.message, 'err');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
     },
     async signCodeOfConduct() {
       try {

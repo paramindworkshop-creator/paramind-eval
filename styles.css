@@ -301,6 +301,11 @@ input:focus, select:focus, textarea:focus {
   box-shadow: 0 0 0 3px rgba(212, 175, 55, 0.16);
 }
 
+select option {
+  background: #1e0e36;
+  color: #f8f6fc;
+}
+
 input[type="checkbox"], input[type="radio"] {
   width: auto;
   accent-color: var(--gold);

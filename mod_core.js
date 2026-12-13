@@ -1,11 +1,12 @@
 // ============================================================================
-// PARAMIND OS v4.2 — mod_core.js (FIXED)
+// PARAMIND OS v4.2 — mod_core.js (FIXED & HARDENED)
 // المهمة: النواة، API Client، الصلاحيات، استعادة الجلسة، وطباعة PWA المدمجة
 // ============================================================================
 
 window.PM = (function () {
   const SESSION_KEY = 'paramind_os_v4_session';
   let deferredPrompt = null;
+  let inFlightModules = {};
 
   const state = {
     auth: null,
@@ -103,13 +104,15 @@ window.PM = (function () {
       if (badge) { badge.className = 'badge b-ok'; badge.textContent = '● متصل بالسحابة'; }
 
       if (!json.ok && !json.success) {
+        const err = new Error(json.error || 'فشل تنفيذ العملية على الخادم.');
         if (json.code === 'UNAUTHORIZED' || json.code === 'ACCOUNT_DISABLED') {
+          err.isAuthError = true;
           if (state.currentUser) {
             toast('انتهت صلاحية الجلسة أو تم تجميد الحساب.', 'err');
             logout(true);
           }
         }
-        throw new Error(json.error || 'فشل تنفيذ العملية على الخادم.');
+        throw err;
       }
       return json;
     } catch (err) {
@@ -143,6 +146,7 @@ window.PM = (function () {
     state.signatures = data.signatures || {};
     state.serverTime = data.serverTime || '';
     state.modulesCache = {};
+    inFlightModules = {};
 
     try {
       localStorage.setItem(SESSION_KEY, JSON.stringify(state.auth));
@@ -164,9 +168,20 @@ window.PM = (function () {
   async function loadModule(modName, forceReload) {
     const key = String(modName).toUpperCase();
     if (!forceReload && state.modulesCache[key]) return state.modulesCache[key];
-    const res = await api('getModuleData', { module: key });
-    state.modulesCache[key] = res.data || [];
-    return state.modulesCache[key];
+    if (!forceReload && inFlightModules[key]) return inFlightModules[key];
+
+    inFlightModules[key] = api('getModuleData', { module: key })
+      .then(res => {
+        state.modulesCache[key] = res.data || [];
+        delete inFlightModules[key];
+        return state.modulesCache[key];
+      })
+      .catch(err => {
+        delete inFlightModules[key];
+        throw err;
+      });
+
+    return inFlightModules[key];
   }
 
   function roleLabel(role) {
@@ -256,7 +271,7 @@ window.PM = (function () {
     const box = (name, roleTxt, sigData) => `
       <div style="text-align:center;flex:1;min-width:160px;padding:8px;">
         <div style="height:64px;display:flex;align-items:center;justify-content:center;margin-bottom:6px;">
-          ${sigData ? `<img src="${sigData}" style="max-height:60px;max-width:155px;object-fit:contain;" />` : `<span style="color:#94a3b8;font-size:11px;">(توقيع إلكتروني معتمد)</span>`}
+          ${sigData ? `<img src="${esc(sigData)}" style="max-height:60px;max-width:155px;object-fit:contain;" />` : `<span style="color:#94a3b8;font-size:11px;">(توقيع إلكتروني معتمد)</span>`}
         </div>
         <div style="border-top:1.5px solid #2a174a;padding-top:5px;font-weight:800;font-size:12.5px;color:#1a0d30;">${esc(name)}</div>
         <div style="font-size:11px;color:#64748b;">${esc(roleTxt)}</div>
@@ -385,10 +400,14 @@ window.PM = (function () {
   function downloadPrintableHtml() {
     if (!_lastPrintableHtml) return;
     const blob = new Blob(['\uFEFF' + _lastPrintableHtml], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
+    a.href = url;
     a.download = _lastPrintableTitle + '.html';
+    document.body.appendChild(a);
     a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   function openPrintablePopup() {
@@ -494,6 +513,8 @@ window.PM = (function () {
     state.currentUser = null;
     state.restoringSession = false;
     state.modulesCache = {};
+    state.activeTab = 'profile';
+    inFlightModules = {};
     try { localStorage.removeItem(SESSION_KEY); } catch (e) {}
     if (!silent) toast('تم تسجيل الخروج بنجاح.', 'info');
     renderShell();
@@ -555,6 +576,9 @@ window.PM = (function () {
           } catch (e) {
             state.restoringSession = false;
             state.auth = null;
+            if (e.isAuthError) {
+              try { localStorage.removeItem(SESSION_KEY); } catch (_) {}
+            }
             toast('تعذر استعادة الجلسة السابقة: ' + e.message, 'warn');
           }
         }

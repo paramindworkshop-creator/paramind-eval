@@ -1,5 +1,5 @@
 // ============================================================================
-// PARAMIND OS v4.2 — mod_admin_hr.js (FIXED)
+// PARAMIND OS v4.2 — mod_admin_hr.js (FIXED & SYNCED)
 // المهمة: غرفة تحكم المؤسسين الشاملة (HR السري، الصلاحيات، الأسئلة، الخروج، الإعدادات)
 // ============================================================================
 
@@ -37,10 +37,19 @@
     img.src = dataUrl;
   }
 
+  function safeJsonParse(raw, fallback) {
+    if (!raw) return fallback;
+    if (typeof raw === 'object') return raw;
+    try { return JSON.parse(String(raw)); } catch (e) { return fallback; }
+  }
+
   PM.registerPage('admin_hr', {
     title: 'غرفة تحكم المؤسسين',
     icon: '⚙️',
     render() {
+      if (!state.currentUser || state.currentUser.role !== 'FOUNDER') {
+        return `<div class="card"><div class="badge b-err">⛔ هذه الغرفة محصورة بالإدارة العليا (المؤسسين) فقط.</div></div>`;
+      }
       return `
         <div class="card">
           <div class="card-header">
@@ -61,6 +70,7 @@
       `;
     },
     onMount() {
+      if (!state.currentUser || state.currentUser.role !== 'FOUNDER') return;
       if (admTab === 'offboarding') this.loadOffboarding(false);
       if (admTab === 'chief') this.mountChiefCanvas();
     },
@@ -170,9 +180,9 @@
             </div>
             <div class="field"><label>المسمى الوظيفي</label><input type="text" id="au-title" value="${esc(u ? u.title : 'عضو في القسم')}" /></div>
             <div class="field">
-              <label>الحالة</label>
+              <label>الحالة (للإنهاء استخدم زر 🚪 خروج)</label>
               <select id="au-status">
-                ${['ACTIVE', 'ON_LEAVE', 'FROZEN', 'OFFBOARDED'].map(s => `<option value="${s}" ${(u && u.status === s) ? 'selected' : ''}>${s}</option>`).join('')}
+                ${['ACTIVE', 'ON_LEAVE', 'FROZEN'].map(s => `<option value="${s}" ${(u && u.status === s) ? 'selected' : ''}>${s}</option>`).join('')}
               </select>
             </div>
             <div class="field"><label>النقاط</label><input type="number" id="au-pts" value="${u ? Number(u.points || 0) : 0}" /></div>
@@ -286,8 +296,10 @@
         PM.closeModal();
         toast('تم حفظ بيانات العضو وملف HR بنجاح ✅', 'ok');
         await PM.syncNow(false);
+        PM.navigate('admin_hr');
       } catch (err) {
         toast(err.message, 'err');
+      } finally {
         if (btn) btn.disabled = false;
       }
     },
@@ -298,6 +310,7 @@
         PM.closeModal();
         toast('تم حذف العضو.', 'info');
         await PM.syncNow(false);
+        PM.navigate('admin_hr');
       } catch (err) { toast(err.message, 'err'); }
     },
 
@@ -311,7 +324,7 @@
             <div class="card" style="background:rgba(11,4,22,0.65);">
               <div><b>الاسم:</b> ${esc(ch.name)} <span class="mono gold-text">(${esc(ch.uid)})</span></div>
               <div><b>المسمى:</b> ${esc(ch.title)}</div>
-              <div style="margin-top:10px;">${ch.sigUrl ? `<img src="${ch.sigUrl}" style="max-height:70px;background:#fff;padding:6px 12px;border-radius:8px;" />` : '<span class="badge b-warn">لا يوجد توقيع مسجل</span>'}</div>
+              <div style="margin-top:10px;">${ch.sigUrl ? `<img src="${esc(ch.sigUrl)}" style="max-height:70px;background:#fff;padding:6px 12px;border-radius:8px;" />` : '<span class="badge b-warn">لا يوجد توقيع مسجل</span>'}</div>
             </div>
           </div>
           <form onsubmit="PM.pages.admin_hr.saveChief(event)">
@@ -378,8 +391,10 @@
           });
           toast('تم تبديل رئيس قسم التقييم وتحديث توقيعه بنجاح ✅', 'ok');
           await PM.syncNow(false);
+          PM.navigate('admin_hr');
         } catch (err) {
           toast(err.message, 'err');
+        } finally {
           if (btn) btn.disabled = false;
         }
       };
@@ -387,6 +402,10 @@
       if (fileInp && fileInp.files[0]) {
         const r = new FileReader();
         r.onload = (ev) => resizeDataUrl(ev.target.result, 380, 150, sendReq);
+        r.onerror = () => {
+          toast('تعذر قراءة ملف التوقيع.', 'err');
+          if (btn) btn.disabled = false;
+        };
         r.readAsDataURL(fileInp.files[0]);
       } else if (chiefDirty && canvas) {
         sendReq(canvas.toDataURL('image/png'));
@@ -468,32 +487,93 @@
         const res = await api('saveEvalQuestions', { questions });
         state.evalQuestions = res.questions;
         toast('تم حفظ بنك الأسئلة (' + questions.length + ' بنداً) ✅', 'ok');
-      } catch (err) { toast(err.message, 'err'); }
-      if (btn) btn.disabled = false;
+        PM.navigate('admin_hr');
+      } catch (err) {
+        toast(err.message, 'err');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
     },
 
     // -------- 4. المغادرون وبروتوكول الخروج الـ 5 محاور --------
     async loadOffboarding(force) {
       const box = document.getElementById('adm-off-box'); if (!box) return;
       try {
-        offList = await loadModule('OFFBOARDING', force);
+        const res = await loadModule('OFFBOARDING', force);
+        offList = Array.isArray(res) ? res : (res && Array.isArray(res.data) ? res.data : []);
         box.innerHTML = `
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px;">
             <span class="muted">الأرشيف الرسمي للمنسحبين والمحظورين (عدم إعادة الاستقطاب): <b>${offList.length}</b> سجل</span>
             <button type="button" class="btn btn-danger btn-sm" onclick="PM.pages.admin_hr.openOffboardWizard('')">🚪 تنفيذ بروتوكول إنهاء خدمة عضو</button>
           </div>
-          <div class="table-wrap"><table><thead><tr><th>الرمز</th><th>الاسم</th><th>النوع</th><th>السبب</th><th>قائمة سوداء؟</th><th>التاريخ</th><th>حذف</th></tr></thead><tbody>
-            ${offList.map(o => `<tr>
+          <div class="table-wrap"><table><thead><tr><th>الرمز</th><th>الاسم</th><th>النوع</th><th>السبب</th><th>قائمة سوداء؟</th><th>التاريخ</th><th>إجراءات</th></tr></thead><tbody>
+            ${offList.length ? offList.map(o => `<tr>
               <td class="mono">${esc(o.uid)}</td>
               <td><b>${esc(o.name)}</b><br><span class="muted" style="font-size:11px;">${esc(o.department)}</span></td>
               <td>${esc(o.category)}</td>
               <td>${esc(o.reason)}</td>
               <td>${(o.blacklisted === true || String(o.blacklisted).toUpperCase() === 'TRUE') ? '<span class="badge b-err">⛔ محظور نهائياً</span>' : '<span class="badge b-ok">انسحاب عادي</span>'}</td>
               <td>${esc(o.date)}</td>
-              <td><button type="button" class="btn btn-danger btn-sm" onclick="PM.pages.admin_hr.delOff('${esc(o.uid)}')">🗑️</button></td>
-            </tr>`).join('')}
+              <td>
+                <div style="display:flex;gap:4px;">
+                  <button type="button" class="btn btn-outline btn-sm" onclick="PM.pages.admin_hr.viewOffboardArchive('${esc(o.uid)}')">👁️ الملف المؤرشف</button>
+                  <button type="button" class="btn btn-danger btn-sm" onclick="PM.pages.admin_hr.delOff('${esc(o.uid)}')">🗑️</button>
+                </div>
+              </td>
+            </tr>`).join('') : '<tr><td colspan="7" style="text-align:center;padding:18px;" class="muted">لا توجد سجلات في أرشيف المغادرين والقائمة السوداء.</td></tr>'}
           </tbody></table></div>`;
       } catch (e) { box.innerHTML = `<div class="badge b-err">${esc(e.message)}</div>`; }
+    },
+    viewOffboardArchive(uid) {
+      const rec = offList.find(o => String(o.uid).toUpperCase() === String(uid).toUpperCase());
+      if (!rec) return;
+      const exitData = safeJsonParse(rec.exitInterviewJson, {});
+      const prof = exitData.archivedProfile || {};
+      const hr = prof.hrMeta || {};
+      const hist = Array.isArray(prof.history) ? prof.history : [];
+
+      PM.openModal(`
+        <h3 class="card-title">🗂️ الملف المؤرشف للعضو: ${esc(rec.name)} (${esc(rec.uid)})</h3>
+        <div class="grid-3" style="margin-bottom:12px;">
+          <div class="card" style="background:rgba(11,4,22,0.65);padding:10px;">
+            <div class="muted" style="font-size:11px;">القسم والمسمى السابق</div>
+            <div><b>${esc(rec.department || '—')}</b> • ${esc(prof.title || '—')}</div>
+            <div class="muted" style="font-size:11px;margin-top:4px;">تاريخ الانضمام: ${esc(prof.joinDate || '—')}</div>
+          </div>
+          <div class="card" style="background:rgba(11,4,22,0.65);padding:10px;">
+            <div class="muted" style="font-size:11px;">التواصل والمعلومات</div>
+            <div dir="ltr" style="font-size:12px;">${esc(rec.email || '—')} | ${esc(rec.phone || '—')}</div>
+            <div class="muted" style="font-size:11px;margin-top:4px;">${esc(prof.gov || '—')} • ${esc(prof.spec || '—')}</div>
+          </div>
+          <div class="card" style="background:rgba(11,4,22,0.65);padding:10px;">
+            <div class="muted" style="font-size:11px;">الرصيد والإنذارات عند الخروج</div>
+            <div><b>${Number(prof.points || 0)}</b> نقطة • 🟢${prof.greenWarnings || 0} 🟡${prof.yellowWarnings || 0} 🔴${prof.redWarnings || 0}</div>
+            <div class="muted" style="font-size:11px;margin-top:4px;">بواسطة: ${esc(rec.actorUid || '—')} (${esc(rec.date || '—')})</div>
+          </div>
+        </div>
+        <div class="card" style="background:rgba(11,4,22,0.65);padding:12px;margin-bottom:12px;">
+          <strong style="color:var(--gold-light);">📋 محاور مقابلة الخروج الموثقة:</strong>
+          <div style="font-size:13px;margin-top:8px;line-height:1.8;">
+            <div><b>• سبب الإنهاء:</b> ${esc(rec.category)} — ${esc(rec.reason)}</div>
+            <div><b>• الدافع الحقيقي للمغادرة:</b> ${esc(exitData.motive || '—')}</div>
+            <div><b>• تقييم بيئة العمل والقيادة:</b> ${esc(exitData.leadership || '—')}</div>
+            <div><b>• كفاءة الأنظمة والأدوات:</b> ${esc(exitData.tools || '—')}</div>
+            <div><b>• أبرز مهارة / تقييم الذات:</b> ${esc(exitData.selfEval || '—')}</div>
+            <div><b>• التوصية التحسينية للإدارة:</b> ${esc(exitData.recommendation || '—')}</div>
+            ${hr.hrNote ? `<div><b>• ملاحظة الإدارة السابقة:</b> ${esc(hr.hrNote)}</div>` : ''}
+          </div>
+        </div>
+        ${hist.length ? `
+          <div class="card" style="background:rgba(11,4,22,0.65);padding:12px;margin-bottom:12px;max-height:150px;overflow:auto;">
+            <strong style="color:var(--gold-light);">📜 السجل التاريخي للعضو:</strong>
+            <ul style="margin:6px 0 0;padding-right:18px;font-size:12px;">
+              ${hist.map(h => `<li>${esc(h)}</li>`).join('')}
+            </ul>
+          </div>` : ''}
+        <div style="text-align:left;">
+          <button type="button" class="btn btn-outline" onclick="PM.closeModal()">إغلاق</button>
+        </div>
+      `);
     },
     openOffboardWizard(uid) {
       const activePool = state.users.filter(u => u.role !== 'FOUNDER');
@@ -557,11 +637,13 @@
           }
         });
         PM.closeModal();
-        toast('تم تنفيذ بروتوكول إنهاء الخدمة وتحديث السجل بنجاح.', 'ok');
+        toast('تم تنفيذ بروتوكول إنهاء الخدمة وترحيل السجل بنجاح ✅', 'ok');
         await PM.syncNow(false);
-        this.loadOffboarding(true);
+        admTab = 'offboarding';
+        PM.navigate('admin_hr');
       } catch (err) {
         toast(err.message, 'err');
+      } finally {
         if (btn) btn.disabled = false;
       }
     },
@@ -592,9 +674,9 @@
         <hr style="border-color:var(--border-soft);margin:18px 0;">
         <h4 style="margin:0 0 10px;color:var(--gold-light);">🛠️ أدوات الصيانة والمزامنة الفورية مع Google Sheets & Drive</h4>
         <div style="display:flex;gap:10px;flex-wrap:wrap;">
-          <button type="button" class="btn btn-emerald" onclick="PM.pages.admin_hr.runMaintenance('runBackupNow','تم أخذ نسخة احتياطية كاملة في Drive ✅')">💾 أخذ نسخة احتياطية الآن في Drive</button>
-          <button type="button" class="btn btn-outline" onclick="PM.pages.admin_hr.runMaintenance('rebuildUsersNow','تم تفريغ الكاش وقراءة أحدث تعديلات Google Sheet بنجاح ✅')">🧹 تفريغ الكاش ومزامنة التعديلات اليدوية بالشيت</button>
-          <button type="button" class="btn btn-outline" onclick="PM.pages.admin_hr.runMaintenance('setupAutomationTriggers','تم تحديث تفعيل المؤقتات التلقائية بنجاح ✅')">⏰ إعادة ضبط المؤقتات اليومية والأسبوعية</button>
+          <button type="button" class="btn btn-emerald" onclick="PM.pages.admin_hr.runMaintenance('runBackupNow','تم أخذ نسخة احتياطية كاملة في Drive ✅', this)">💾 أخذ نسخة احتياطية الآن في Drive</button>
+          <button type="button" class="btn btn-outline" onclick="PM.pages.admin_hr.runMaintenance('rebuildUsersNow','تم تفريغ الكاش وقراءة أحدث تعديلات Google Sheet بنجاح ✅', this)">🧹 تفريغ الكاش ومزامنة التعديلات اليدوية بالشيت</button>
+          <button type="button" class="btn btn-outline" onclick="PM.pages.admin_hr.runMaintenance('setupAutomationTriggers','تم تحديث تفعيل المؤقتات التلقائية بنجاح ✅', this)">⏰ إعادة ضبط المؤقتات اليومية والأسبوعية</button>
         </div>
       `;
     },
@@ -613,17 +695,25 @@
         });
         toast('تم حفظ الإعدادات بنجاح ✅', 'ok');
         await PM.syncNow(false);
+        PM.navigate('admin_hr');
       } catch (err) {
         toast(err.message, 'err');
+      } finally {
         if (btn) btn.disabled = false;
       }
     },
-    async runMaintenance(action, okMsg) {
+    async runMaintenance(action, okMsg, btnEl) {
+      if (btnEl) btnEl.disabled = true;
       try {
         await api(action, {});
         toast(okMsg, 'ok');
         await PM.syncNow(false);
-      } catch (err) { toast(err.message, 'err'); }
+        PM.navigate('admin_hr');
+      } catch (err) {
+        toast(err.message, 'err');
+      } finally {
+        if (btnEl) btnEl.disabled = false;
+      }
     }
   });
 })();

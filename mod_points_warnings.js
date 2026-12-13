@@ -1,10 +1,13 @@
 // ============================================================================
-// PARAMIND OS v4.2 — mod_points_warnings.js
+// PARAMIND OS v4.2 — mod_points_warnings.js (FIXED & COMPLETE)
 // المهمة: النقاط الجاهزة والمخصصة، وحوكمة الإنذارات (5 أخضر=أصفر، 3 أصفر=أحمر)
 // ============================================================================
 
 (function () {
   const { esc, toast, api, state } = window.PM;
+
+  let logSearch = '';
+  let logTypeFilter = 'ALL';
 
   const TASK_PRESETS = [
     { group: 'التنسيق والتيسير', label: 'ميسّر أساسي للورشة (+2)', delta: 2, reason: 'ميسّر أساسي للورشة' },
@@ -29,6 +32,30 @@
     { group: 'القيادة والمهام العامة', label: 'خصم غياب غير مبرر (-2)', delta: -2, reason: 'خصم غياب غير مبرر' }
   ];
 
+  function formatTypeBadge(type) {
+    const t = String(type || '').toUpperCase();
+    const map = {
+      POINTS: { lbl: 'نقاط', cls: 'b-gold' },
+      GREEN: { lbl: '🟢 تنبيه أخضر', cls: 'b-ok' },
+      YELLOW: { lbl: '🟡 إنذار أصفر', cls: 'b-warn' },
+      RED: { lbl: '🔴 إنذار أحمر', cls: 'b-err' },
+      SET_EXACT: { lbl: '🎯 تعديل رصيد', cls: 'b-info' },
+      CLEAR_WARNINGS: { lbl: '🧹 تصفير إنذارات', cls: 'b-ok' },
+      PROMOTION_REQUEST: { lbl: '🚀 طلب ترقية', cls: 'b-info' }
+    };
+    const info = map[t] || { lbl: type || '—', cls: 'b-gold' };
+    return `<span class="badge ${info.cls}">${esc(info.lbl)}</span>`;
+  }
+
+  function formatWarningBadge(lvl) {
+    const w = String(lvl || '').toUpperCase();
+    if (!w || w === 'NONE') return '—';
+    if (w === 'RED') return `<span class="badge b-err">${esc(w)}</span>`;
+    if (w === 'YELLOW') return `<span class="badge b-warn">${esc(w)}</span>`;
+    if (w === 'GREEN') return `<span class="badge b-ok">${esc(w)}</span>`;
+    return `<span class="badge b-warn">${esc(lvl)}</span>`;
+  }
+
   PM.registerPage('points_warnings', {
     title: 'النقاط والإنذارات',
     icon: '🏆',
@@ -37,10 +64,27 @@
       const isFounder = u.role === 'FOUNDER';
       const isLeader = ['FOUNDER', 'LEADER', 'ME_LEADER'].includes(u.role);
 
-      const eligibleTargets = state.users.filter(m => {
-        if (m.status === 'OFFBOARDED' || m.status === 'TERMINATED') return false;
-        if (isFounder) return true;
-        return m.department === u.department && m.uid !== u.uid && !['FOUNDER', 'LEADER', 'ME_LEADER'].includes(m.role);
+      const eligibleTargets = (state.users || [])
+        .filter(m => {
+          if (m.status === 'OFFBOARDED' || m.status === 'TERMINATED') return false;
+          if (isFounder) return m.role !== 'TRAINER';
+          return m.department === u.department && m.uid !== u.uid && !['FOUNDER', 'LEADER', 'ME_LEADER', 'TRAINER'].includes(m.role);
+        })
+        .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ar'));
+
+      const q = logSearch.trim().toLowerCase();
+      const allLogs = state.pointsLog || [];
+      const filteredLogs = allLogs.filter(l => {
+        const t = String(l.type || '').toUpperCase();
+        if (logTypeFilter === 'POINTS' && !['POINTS', 'SET_EXACT'].includes(t)) return false;
+        if (logTypeFilter === 'WARNINGS' && !['GREEN', 'YELLOW', 'RED', 'CLEAR_WARNINGS'].includes(t)) return false;
+        if (logTypeFilter === 'PROMOTION' && t !== 'PROMOTION_REQUEST') return false;
+        if (!q) return true;
+        return String(l.targetName || '').toLowerCase().includes(q)
+          || String(l.targetUid || '').toLowerCase().includes(q)
+          || String(l.department || '').toLowerCase().includes(q)
+          || String(l.reason || '').toLowerCase().includes(q)
+          || String(l.wsId || '').toLowerCase().includes(q);
       });
 
       return `
@@ -64,8 +108,14 @@
                 <div class="field">
                   <label>العضو المستهدف *</label>
                   <select id="pw-target" required>
-                    <option value="">-- اختر العضو --</option>
-                    ${eligibleTargets.map(m => `<option value="${esc(m.uid)}">${esc(m.name)} (${esc(m.department)} • رصيد: ${m.points})</option>`).join('')}
+                    <option value="">-- اختر العضو (${eligibleTargets.length}) --</option>
+                    ${eligibleTargets.map(m => {
+                      const gw = Number(m.greenWarnings || 0);
+                      const yw = Number(m.yellowWarnings || 0);
+                      const rw = Number(m.redWarnings || 0);
+                      const stTag = m.status === 'FROZEN' ? ' • [مجمّد]' : (m.status === 'ON_LEAVE' ? ' • [إجازة]' : '');
+                      return `<option value="${esc(m.uid)}">${esc(m.name)} (${esc(m.department)} • ${Number(m.points || 0)} ن | 🟢${gw} 🟡${yw} 🔴${rw}${stTag})</option>`;
+                    }).join('')}
                   </select>
                 </div>
                 <div class="field">
@@ -85,7 +135,7 @@
                   <label>ربط بورشة (اختياري)</label>
                   <select id="pw-ws">
                     <option value="">-- بدون ربط بورشة --</option>
-                    ${state.workshops.map(w => `<option value="${esc(w.wsId)}">${esc(w.wsId)} — ${esc(w.title)}</option>`).join('')}
+                    ${(state.workshops || []).map(w => `<option value="${esc(w.wsId)}">${esc(w.wsId)} — ${esc(w.title)}</option>`).join('')}
                   </select>
                 </div>
               </div>
@@ -117,30 +167,49 @@
 
         <div class="card">
           <div class="card-header">
-            <h3 class="card-title">📜 سجل حركات النقاط والإنذارات</h3>
-            <span class="badge b-info">${(state.pointsLog || []).length} حركة</span>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <h3 class="card-title">📜 سجل حركات النقاط والإنذارات</h3>
+              <span class="badge b-info">${filteredLogs.length} حركة</span>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <select style="width:auto;padding:6px 10px;" onchange="PM.pages.points_warnings.setLogFilter(this.value)">
+                <option value="ALL" ${logTypeFilter === 'ALL' ? 'selected' : ''}>جميع الحركات</option>
+                <option value="POINTS" ${logTypeFilter === 'POINTS' ? 'selected' : ''}>النقاط والأرصدة</option>
+                <option value="WARNINGS" ${logTypeFilter === 'WARNINGS' ? 'selected' : ''}>التنبيهات والإنذارات</option>
+                <option value="PROMOTION" ${logTypeFilter === 'PROMOTION' ? 'selected' : ''}>طلبات الترقية</option>
+              </select>
+              <input type="text" style="max-width:210px;padding:6px 10px;" placeholder="🔍 بحث بالاسم أو السبب..." value="${esc(logSearch)}" oninput="PM.pages.points_warnings.onSearchLog(this.value)" />
+            </div>
           </div>
           <div class="table-wrap">
             <table>
               <thead><tr><th>التاريخ</th><th>العضو</th><th>القسم</th><th>النوع</th><th>النقاط</th><th>الإنذار</th><th>السبب والورشة</th><th>بواسطة</th>${isFounder ? '<th>حذف</th>' : ''}</tr></thead>
               <tbody>
-                ${(state.pointsLog && state.pointsLog.length) ? state.pointsLog.map(l => `
-                  <tr>
+                ${filteredLogs.length ? filteredLogs.map(l => `
+                  <tr style="${String(l.targetUid) === String(u.uid) ? 'background:rgba(212,175,55,0.07);' : ''}">
                     <td dir="ltr" style="font-size:11.5px;">${esc(String(l.createdAt || '').slice(0, 16).replace('T', ' '))}</td>
                     <td><b>${esc(l.targetName)}</b> <span class="muted mono">(${esc(l.targetUid)})</span></td>
                     <td>${esc(l.department)}</td>
-                    <td><span class="badge b-gold">${esc(l.type)}</span></td>
-                    <td>${Number(l.delta || 0) !== 0 ? `<b style="color:${l.delta > 0 ? '#6ee7b7' : '#fca5a5'};">${l.delta > 0 ? '+' : ''}${l.delta}</b>` : '—'}</td>
-                    <td>${l.warningLevel && l.warningLevel !== 'NONE' ? `<span class="badge b-warn">${esc(l.warningLevel)}</span>` : '—'}</td>
+                    <td>${formatTypeBadge(l.type)}</td>
+                    <td>${Number(l.delta || 0) !== 0 ? `<b style="color:${Number(l.delta) > 0 ? '#6ee7b7' : '#fca5a5'};">${Number(l.delta) > 0 ? '+' : ''}${esc(l.delta)}</b>` : '—'}</td>
+                    <td>${formatWarningBadge(l.warningLevel)}</td>
                     <td>${esc(l.reason)} ${l.wsId ? `<span class="badge b-info mono">${esc(l.wsId)}</span>` : ''}</td>
                     <td>${esc(l.actorName)}</td>
-                    ${isFounder ? `<td><button class="btn btn-danger btn-sm" onclick="PM.pages.points_warnings.deleteLog('${esc(l.logId)}')">🗑️</button></td>` : ''}
-                  </tr>`).join('') : '<tr><td colspan="9" style="text-align:center;padding:20px;" class="muted">لا توجد حركات مسجلة في السجل بعد.</td></tr>'}
+                    ${isFounder ? `<td><button type="button" class="btn btn-danger btn-sm" onclick="PM.pages.points_warnings.deleteLog('${esc(l.logId)}')">🗑️</button></td>` : ''}
+                  </tr>`).join('') : `<tr><td colspan="${isFounder ? 9 : 8}" style="text-align:center;padding:20px;" class="muted">لا توجد حركات مطابقة في السجل.</td></tr>`}
               </tbody>
             </table>
           </div>
         </div>
       `;
+    },
+    setLogFilter(f) {
+      logTypeFilter = f;
+      PM.navigate('points_warnings');
+    },
+    onSearchLog(v) {
+      logSearch = v;
+      PM.navigate('points_warnings');
     },
     onTypeChange() {
       const t = document.getElementById('pw-type').value;
@@ -155,15 +224,34 @@
       if (idx === '') return;
       const p = TASK_PRESETS[Number(idx)];
       if (!p) return;
+      const typeSel = document.getElementById('pw-type');
+      if (typeSel && typeSel.value !== 'POINTS') {
+        typeSel.value = 'POINTS';
+        this.onTypeChange();
+      }
       document.getElementById('pw-delta').value = p.delta;
       document.getElementById('pw-reason').value = p.reason;
     },
     async submitAction(e) {
       e.preventDefault();
-      const btn = document.getElementById('btn-pw-submit');
-      btn.disabled = true;
       const type = document.getElementById('pw-type').value;
       const delta = Number(document.getElementById('pw-delta').value || 0);
+
+      if (type === 'POINTS' && delta === 0) {
+        toast('يرجى إدخال عدد نقاط لا يساوي صفراً.', 'warn');
+        return;
+      }
+      if (type === 'SET_EXACT' && delta < 0) {
+        toast('لا يمكن تعيين الرصيد لرقم سالب.', 'warn');
+        return;
+      }
+      if (type === 'RED' && !confirm('تأكيد إصدار إنذار أحمر وتصفير رصيد العضو وتجميد حسابه؟')) {
+        return;
+      }
+
+      const btn = document.getElementById('btn-pw-submit');
+      if (btn) btn.disabled = true;
+
       const payload = {
         targetUid: document.getElementById('pw-target').value,
         type: type,
@@ -178,7 +266,7 @@
         await PM.syncNow(false);
       } catch (err) {
         toast(err.message, 'err');
-        btn.disabled = false;
+        if (btn) btn.disabled = false;
       }
     },
     async deleteLog(logId) {

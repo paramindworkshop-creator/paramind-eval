@@ -33,8 +33,13 @@
     body: 'تحية طيبة {الاسم}،\n\nمنصة «نحنُ» ومبادرة PARAMIND يسعدهما تأكيد قبول تسجيلك في ورشة «{الورشة}».\nالموعد: {الموعد} | التقديم: {المدرب}\n\nيرجى الانضمام الفوري لمجموعة الواتساب الرسمية للورشة:\n{الرابط}\n\nملاحظة: الانضمام إلزامي لتأكيد حضورك وإصدار الشهادة المعتمدة.',
     rawRows: [],
     headers: [],
+    colMap: { name: '', email: '', phone: '' },
     participants: [] // { id, name, email, phone, intlPhone, category:'valid'|'noemail'|'invalid', dispatchStatus:'pending'|'sent'|'failed'|'noemail', senderUsed, errorReason, timestamp, manualContacted }
   };
+
+  function stripBidi(s) {
+    return String(s || '').replace(/[\u200B-\u200F\u202A-\u202E\uFEFF]/g, '');
+  }
 
   function loadLocal() {
     try {
@@ -42,6 +47,7 @@
       if (saved) {
         const parsed = JSON.parse(saved);
         Object.assign(inv, parsed);
+        if (!inv.colMap) inv.colMap = { name: '', email: '', phone: '' };
       }
       if (!loadedFromCloud && !inv.relays.length && state.settings && state.settings.INVITES_RELAY_URLS) {
         const cloudRelays = JSON.parse(state.settings.INVITES_RELAY_URLS);
@@ -81,30 +87,74 @@
     document.body.removeChild(ta);
   }
 
+  function triggerBlobDownload(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   function digitsOnly(s) {
-    return String(s || '').replace(/\D/g, '');
+    return stripBidi(s).replace(/\D/g, '');
   }
 
   function normPhoneDisplay(raw) {
     if (!raw) return 'غير مسجل';
     let d = digitsOnly(raw);
     if (d.startsWith('00')) d = d.slice(2);
+    if (d.startsWith('96207') && d.length === 13) return '0' + d.slice(4);
     if (d.startsWith('9627') && d.length === 12) return '0' + d.slice(3);
     if (d.startsWith('7') && d.length === 9) return '0' + d;
-    return d || String(raw).trim();
+    return d || stripBidi(raw).trim() || 'غير مسجل';
   }
 
   function formatIntlJordan(raw) {
     let d = digitsOnly(raw);
     if (!d) return '';
     if (d.startsWith('00')) d = d.slice(2);
+    if (d.startsWith('96207') && d.length === 13) return '962' + d.slice(4);
     if (d.startsWith('07') && d.length === 10) return '962' + d.slice(1);
     if (d.startsWith('7') && d.length === 9) return '962' + d;
     return d;
   }
 
   function isValidEmail(em) {
-    return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(em || '').trim());
+    return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(stripBidi(em).trim());
+  }
+
+  function parseCsvFallback(text) {
+    const lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/).filter(l => l.trim());
+    if (!lines.length) return [];
+    const sep = (lines[0].split(';').length > lines[0].split(',').length) ? ';' : ',';
+    const splitLine = (line) => {
+      const out = [];
+      let cur = '', inQ = false;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (ch === '"') {
+          if (inQ && line[i + 1] === '"') { cur += '"'; i++; }
+          else inQ = !inQ;
+        } else if (ch === sep && !inQ) {
+          out.push(cur.trim());
+          cur = '';
+        } else {
+          cur += ch;
+        }
+      }
+      out.push(cur.trim());
+      return out;
+    };
+    const headers = splitLine(lines[0]).map((h, i) => h || ('عمود_' + (i + 1)));
+    return lines.slice(1).map(l => {
+      const cells = splitLine(l);
+      const obj = {};
+      headers.forEach((h, i) => { obj[h] = cells[i] !== undefined ? cells[i] : ''; });
+      return obj;
+    });
   }
 
   function getHandoffList() {
@@ -269,9 +319,9 @@
             </div>
             ${inv.headers.length ? `
               <div class="grid-3" style="margin-top:10px;gap:8px;">
-                ${this.colSel('inv-c-name', 'عمود الاسم', ['الاسم', 'name', 'مشترك'])}
-                ${this.colSel('inv-c-email', 'عمود الإيميل', ['بريد', 'ايميل', 'email', 'mail'])}
-                ${this.colSel('inv-c-phone', 'عمود الهاتف', ['هاتف', 'جوال', 'telephone', 'phone'])}
+                ${this.colSel('inv-c-name', 'name', 'عمود الاسم', ['الاسم', 'name', 'مشترك'])}
+                ${this.colSel('inv-c-email', 'email', 'عمود الإيميل', ['بريد', 'ايميل', 'email', 'mail'])}
+                ${this.colSel('inv-c-phone', 'phone', 'عمود الهاتف', ['هاتف', 'جوال', 'telephone', 'phone'])}
               </div>
               <div style="margin-top:8px;"><button type="button" class="btn btn-outline btn-sm" onclick="PM.pages.invites.reparse()">🔄 إعادة الفرز</button></div>
             ` : ''}
@@ -367,8 +417,9 @@
       }
       if (invTab === 'logs') this.loadCloudLogs();
     },
-    colSel(id, lbl, hints) {
-      const m = inv.headers.find(h => hints.some(k => String(h).toLowerCase().indexOf(k) !== -1)) || '';
+    colSel(id, mapKey, lbl, hints) {
+      const savedCol = inv.colMap && inv.colMap[mapKey] && inv.headers.includes(inv.colMap[mapKey]) ? inv.colMap[mapKey] : '';
+      const m = savedCol || inv.headers.find(h => hints.some(k => String(h).toLowerCase().indexOf(k) !== -1)) || '';
       return `<div class="field" style="margin:0;">
         <label style="font-size:11px;">${lbl}</label>
         <select id="${id}" style="padding:6px;font-size:11.5px;" onchange="PM.pages.invites.reparse()">
@@ -489,17 +540,29 @@
     },
     handleFile(evt) {
       const file = evt.target.files[0];
+      evt.target.value = '';
       if (file) this.processExcelFile(file);
     },
     processExcelFile(file) {
+      const isCsv = /\.csv$/i.test(file.name);
       const r = new FileReader();
       r.onload = (e) => {
         try {
-          const wb = XLSX.read(new Uint8Array(e.target.result), { type: 'array' });
-          const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' });
+          let rows = [];
+          if (typeof XLSX !== 'undefined') {
+            const wb = XLSX.read(new Uint8Array(e.target.result), { type: 'array' });
+            rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' });
+          } else if (isCsv) {
+            const dec = new TextDecoder('utf-8');
+            rows = parseCsvFallback(dec.decode(new Uint8Array(e.target.result)));
+          } else {
+            toast('مكتبة Excel غير محمّلة حالياً — استخدم ملف CSV أو اتصل بالإنترنت.', 'warn');
+            return;
+          }
           if (!rows.length) { toast('الملف فارغ.', 'warn'); return; }
           inv.rawRows = rows;
           inv.headers = Object.keys(rows[0]);
+          inv.colMap = { name: '', email: '', phone: '' };
           saveLocal();
           PM.navigate('invites');
           setTimeout(() => this.reparse(), 60);
@@ -509,17 +572,20 @@
     },
     reparse() {
       if (!inv.rawRows.length) return;
-      const cN = document.getElementById('inv-c-name')?.value || inv.headers[0] || '';
-      const cE = document.getElementById('inv-c-email')?.value || '';
-      const cP = document.getElementById('inv-c-phone')?.value || '';
+      const cN = document.getElementById('inv-c-name')?.value || inv.colMap.name || inv.headers[0] || '';
+      const cE = document.getElementById('inv-c-email')?.value || inv.colMap.email || '';
+      const cP = document.getElementById('inv-c-phone')?.value || inv.colMap.phone || '';
+      inv.colMap = { name: cN, email: cE, phone: cP };
+
       const seenEmails = {};
+      let dupCount = 0;
       inv.participants = [];
       inv.rawRows.forEach((row, idx) => {
-        const name = String(cN ? (row[cN] || '') : '').trim() || ('مشارك #' + (idx + 1));
-        const em = String(cE ? (row[cE] || '') : '').trim().toLowerCase().replace(/\s+/g, '');
-        const ph = String(cP ? (row[cP] || '') : '').trim();
-        const empty = ['', '-', '—', 'بدون', 'لا يوجد', 'لايوجد', 'none', 'n/a'].includes(em);
-        if (!empty && seenEmails[em]) return;
+        const name = stripBidi(cN ? (row[cN] || '') : '').trim() || ('مشارك #' + (idx + 1));
+        const em = stripBidi(cE ? (row[cE] || '') : '').trim().toLowerCase().replace(/\s+/g, '');
+        const ph = stripBidi(cP ? (row[cP] || '') : '').trim();
+        const empty = ['', '-', '—', 'بدون', 'لا يوجد', 'لايوجد', 'none', 'n/a', 'null'].includes(em);
+        if (!empty && seenEmails[em]) { dupCount++; return; }
         if (!empty) seenEmails[em] = true;
         const okEmail = !empty && isValidEmail(em);
         inv.participants.push({
@@ -537,7 +603,7 @@
         });
       });
       saveLocal();
-      toast('تم استيراد وفرز ' + inv.participants.length + ' مشاركاً ✅', 'ok');
+      toast('تم استيراد وفرز ' + inv.participants.length + ' مشاركاً' + (dupCount ? ' (استُبعد ' + dupCount + ' مكرر)' : '') + ' ✅', 'ok');
       PM.navigate('invites');
     },
     async checkQuotas() {
@@ -656,7 +722,10 @@
     },
     clearParticipants() {
       if (!confirm('مسح قائمة المشاركين لبدء ورشة جديدة؟')) return;
+      isSending = false;
+      isPaused = false;
       inv.participants = []; inv.rawRows = []; inv.headers = [];
+      inv.colMap = { name: '', email: '', phone: '' };
       saveLocal();
       PM.navigate('invites');
     },
@@ -669,7 +738,7 @@
       try {
         const res = await api('sendInviteEmail', {
           wsId: inv.wsId,
-          recipientEmail: to.trim(),
+          recipientEmail: stripBidi(to).trim(),
           recipientName: state.currentUser.name,
           subject: '[تجريبي] ' + inv.subject,
           plainBody: personalize(inv.body, state.currentUser.name),
@@ -814,8 +883,9 @@
       if (!p) return;
       const upd = prompt('تصحيح البريد الإلكتروني للمشارك (' + p.name + '):', p.email);
       if (upd === null) return;
-      if (!isValidEmail(upd.trim())) { toast('صيغة البريد غير صحيحة.', 'warn'); return; }
-      p.email = upd.trim().toLowerCase();
+      const clean = stripBidi(upd).trim().toLowerCase();
+      if (!isValidEmail(clean)) { toast('صيغة البريد غير صحيحة.', 'warn'); return; }
+      p.email = clean;
       p.category = 'valid';
       p.dispatchStatus = 'pending';
       p.errorReason = '';
@@ -847,10 +917,7 @@
       const list = getFilteredHandoff().filter(p => p.intlPhone);
       if (!list.length) { toast('لا توجد أرقام دولية صالحة.', 'warn'); return; }
       const vcf = list.map((p, i) => `BEGIN:VCARD\r\nVERSION:3.0\r\nFN:PARAMIND - ${p.name} (دفعة ${Math.floor(i / 5) + 1})\r\nTEL;TYPE=CELL:+${p.intlPhone}\r\nEND:VCARD`).join('\r\n');
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob(['\uFEFF' + vcf], { type: 'text/vcard;charset=utf-8' }));
-      a.download = 'Paramind_Contacts.vcf';
-      a.click();
+      triggerBlobDownload(new Blob(['\uFEFF' + vcf], { type: 'text/vcard;charset=utf-8' }), 'Paramind_Contacts.vcf');
     },
     copyHandoffWhatsApp() {
       const list = getFilteredHandoff();
@@ -870,10 +937,7 @@
         txt += '\n--- الدفعة ' + (Math.floor(i / 5) + 1) + ' ---\n';
         list.slice(i, i + 5).forEach((p, idx) => { txt += `${i + idx + 1}. ${p.name} | ${p.phone}\n`; });
       }
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob(['\uFEFF' + txt], { type: 'text/plain;charset=utf-8' }));
-      a.download = 'Paramind_Handoff.txt';
-      a.click();
+      triggerBlobDownload(new Blob(['\uFEFF' + txt], { type: 'text/plain;charset=utf-8' }), 'Paramind_Handoff.txt');
     },
     async loadCloudLogs() {
       const box = document.getElementById('inv-cloud-logs');
