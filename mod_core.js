@@ -1,6 +1,6 @@
 // ============================================================================
-// PARAMIND OS v4.2 — mod_core.js
-// المهمة: النواة، API Client، الصلاحيات، الراوتر، PWA، وقوالب PDF الرسمية
+// PARAMIND OS v4.2 — mod_core.js (FIXED)
+// المهمة: النواة، API Client، الصلاحيات، استعادة الجلسة، وطباعة PWA المدمجة
 // ============================================================================
 
 window.PM = (function () {
@@ -8,8 +8,9 @@ window.PM = (function () {
   let deferredPrompt = null;
 
   const state = {
-    auth: null,            // { uid, email, pin }
+    auth: null,
     currentUser: null,
+    restoringSession: false,
     users: [],
     settings: {},
     evalQuestions: [],
@@ -19,7 +20,7 @@ window.PM = (function () {
     leaderEvals: [],
     pointsLog: [],
     signatures: {},
-    modulesCache: {},      // CERTIFICATES, MAIL_LOGS, DRIVE_ASSETS, FEEDBACK_COMPLAINTS, EXECUTIVE_REPORTS, OFFBOARDING, Q_TASKS
+    modulesCache: {},
     activeTab: 'profile',
     serverTime: ''
   };
@@ -47,7 +48,7 @@ window.PM = (function () {
     div.innerHTML = '<span>' + esc(msg) + '</span>' +
       '<button style="background:none;border:none;color:#fff;cursor:pointer;font-weight:900;" onclick="this.parentElement.remove()">✕</button>';
     root.appendChild(div);
-    setTimeout(() => { if (div.parentElement) div.remove(); }, 4500);
+    setTimeout(() => { if (div.parentElement) div.remove(); }, 4800);
   }
 
   function openModal(html) {
@@ -86,7 +87,19 @@ window.PM = (function () {
           payload: payload || {}
         })
       });
-      const json = await res.json();
+
+      const rawText = await res.text();
+      let json;
+      try {
+        json = JSON.parse(rawText);
+      } catch (parseErr) {
+        const isHtml = rawText.trim().startsWith('<') || rawText.toLowerCase().includes('<!doctype');
+        if (isHtml) {
+          throw new Error('استجاب خادم Google Apps Script بصفحة HTML بدلاً من JSON (تحقق من صحة رابط /exec في config.js ومن نشر السكربت بصلاحية Anyone).');
+        }
+        throw new Error('استجابة غير متوقعة من الخادم (' + res.status + ').');
+      }
+
       if (badge) { badge.className = 'badge b-ok'; badge.textContent = '● متصل بالسحابة'; }
 
       if (!json.ok && !json.success) {
@@ -108,7 +121,12 @@ window.PM = (function () {
   async function verifyCertPublic(serial) {
     const url = getGasUrl() + '?action=verifyCert&serial=' + encodeURIComponent(serial || '');
     const res = await fetch(url);
-    return await res.json();
+    const rawText = await res.text();
+    try {
+      return JSON.parse(rawText);
+    } catch (e) {
+      throw new Error('تعذر قراءة استجابة التحقق من الخادم (تحقق من إعدادات النشر Anyone).');
+    }
   }
 
   function applyBootstrap(data, authObj) {
@@ -124,7 +142,7 @@ window.PM = (function () {
     state.pointsLog = data.pointsLog || [];
     state.signatures = data.signatures || {};
     state.serverTime = data.serverTime || '';
-    state.modulesCache = {}; // مسح الكاش الكسول ليتحدث عند فتح أي وحدة
+    state.modulesCache = {};
 
     try {
       localStorage.setItem(SESSION_KEY, JSON.stringify(state.auth));
@@ -228,7 +246,6 @@ window.PM = (function () {
     };
   }
 
-  // قوالب التواقيع التلقائية لكل وثيقة رسمية
   function buildSignatureFooterHtml(mode, trainerUid, trainerName) {
     const alaaSig = getSignatureUrl('AP-001');
     const aseelSig = getSignatureUrl('AP-002');
@@ -246,79 +263,141 @@ window.PM = (function () {
       </div>`;
 
     if (mode === 'TRI_ME') {
-      return `<div style="display:flex;gap:18px;justify-content:space-between;margin-top:26px;padding-top:14px;border-top:2px solid #d4af37;page-break-inside:avoid;">
+      return `<div style="display:flex;flex-wrap:wrap;gap:14px;justify-content:space-between;margin-top:26px;padding-top:14px;border-top:2px solid #d4af37;page-break-inside:avoid;">
         ${box('علاء عمر أحمد مرزوق', 'مؤسس ومسؤول المبادرة', alaaSig)}
         ${box(chief.name, chief.title, chief.sigUrl)}
         ${box('أسيل بهاء الدين ربيع', 'مؤسسة ومسؤولة المبادرة', aseelSig)}
       </div>`;
     }
     if (mode === 'CERT') {
-      return `<div style="display:flex;gap:18px;justify-content:space-around;margin-top:26px;padding-top:14px;border-top:2px solid #d4af37;page-break-inside:avoid;">
+      return `<div style="display:flex;flex-wrap:wrap;gap:14px;justify-content:space-around;margin-top:26px;padding-top:14px;border-top:2px solid #d4af37;page-break-inside:avoid;">
         ${box('علاء عمر أحمد مرزوق', 'مؤسس المبادرة', alaaSig)}
         ${tSig ? box(trainerName || getUserName(tUid), 'المدرب المعتمد للورشة', tSig) : ''}
         ${box('أسيل بهاء الدين ربيع', 'مؤسسة المبادرة', aseelSig)}
       </div>`;
     }
-    // FOUNDERS_ONLY (تقرير الحضور والتقرير التنفيذي بالذكاء الاصطناعي)
-    return `<div style="display:flex;gap:28px;justify-content:space-around;margin-top:26px;padding-top:14px;border-top:2px solid #d4af37;page-break-inside:avoid;">
+    return `<div style="display:flex;flex-wrap:wrap;gap:24px;justify-content:space-around;margin-top:26px;padding-top:14px;border-top:2px solid #d4af37;page-break-inside:avoid;">
       ${box('علاء عمر أحمد مرزوق', 'مؤسس ومسؤول المبادرة', alaaSig)}
       ${box('أسيل بهاء الدين ربيع', 'مؤسسة ومسؤولة المبادرة', aseelSig)}
     </div>`;
   }
 
+  // حقن أنماط الطباعة الآمنة داخل PWA (تعمل على أندرويد وآيفون دون حظر النوافذ المنبثقة)
+  function ensurePrintStyles() {
+    if (document.getElementById('pm-dynamic-print-css')) return;
+    const st = document.createElement('style');
+    st.id = 'pm-dynamic-print-css';
+    st.textContent = `
+      #pm-print-overlay {
+        position: fixed; inset: 0; z-index: 950; background: #e2e8f0; color: #0f172a;
+        overflow-y: auto; padding: 14px; direction: rtl;
+      }
+      .pm-print-toolbar {
+        max-width: 920px; margin: 0 auto 12px; display: flex; justify-content: space-between;
+        align-items: center; flex-wrap: wrap; gap: 8px; background: #1a0d30; color: #f6d876;
+        padding: 10px 14px; border-radius: 12px; border: 1px solid #d4af37; position: sticky; top: 0; z-index: 10;
+      }
+      .pm-doc-sheet {
+        max-width: 920px; margin: 0 auto 30px; background: #ffffff; border: 1px solid #cbd5e1;
+        border-radius: 14px; padding: 24px 26px; box-shadow: 0 10px 30px rgba(0,0,0,0.12);
+      }
+      .pm-doc-head {
+        display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 10px;
+        border-bottom: 3px solid #d4af37; padding-bottom: 12px; margin-bottom: 16px;
+      }
+      .pm-meta-grid {
+        display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+        gap: 10px; background: #f8f5ff; border: 1px solid #ddd6fe; border-radius: 10px;
+        padding: 12px; margin-bottom: 18px;
+      }
+      .pm-doc-sheet table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 12px; color: #0f172a; }
+      .pm-doc-sheet th { background: #1a0d30; color: #f6d876; padding: 8px; text-align: right; border: 1px solid #311b58; }
+      .pm-doc-sheet td { padding: 7px 8px; border: 1px solid #cbd5e1; vertical-align: top; color: #0f172a; background: #fff; }
+      .pm-doc-sheet tr:nth-child(even) td { background: #f8fafc; }
+      .pm-doc-sheet .sec-h { color: #1a0d30; border-right: 4px solid #d4af37; padding-right: 10px; margin: 18px 0 8px; font-size: 15px; font-weight: 800; }
+      @media print {
+        @page { size: A4; margin: 10mm; }
+        html, body { background: #ffffff !important; height: auto !important; overflow: visible !important; }
+        #auth-screen, #app-shell, #modal-root, #toast-root, .pm-print-toolbar { display: none !important; }
+        #pm-print-overlay { position: static !important; inset: auto !important; padding: 0 !important; background: #ffffff !important; overflow: visible !important; }
+        .pm-doc-sheet { border: none !important; box-shadow: none !important; padding: 0 !important; margin: 0 !important; max-width: 100% !important; }
+      }
+    `;
+    document.head.appendChild(st);
+  }
+
+  let _lastPrintableHtml = '';
+  let _lastPrintableTitle = 'PARAMIND_Report';
+
   function openPrintableReport(opts) {
-    const win = window.open('', '_blank');
-    if (!win) {
-      toast('يرجى السماح بفتح النوافذ المنبثقة (Pop-ups) لطباعة التقرير PDF.', 'warn');
-      return;
-    }
+    ensurePrintStyles();
     const metaRows = (opts.metaPairs || []).map(p =>
       `<div><span style="color:#64748b;font-size:11px;display:block;">${esc(p[0])}</span><strong style="color:#1a0d30;font-size:13px;">${esc(p[1])}</strong></div>`
     ).join('');
 
-    const html = `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"/>
-      <title>${esc(opts.title || 'تقرير PARAMIND الرسمي')}</title>
-      <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap" rel="stylesheet"/>
-      <style>
-        @page { size: A4; margin: 12mm; }
-        * { box-sizing:border-box; font-family:'Cairo', Tahoma, Arial, sans-serif; }
-        body { margin:0; padding:18px; background:#f8fafc; color:#0f172a; }
-        .doc-sheet { max-width:920px; margin:0 auto; background:#ffffff; border:1px solid #cbd5e1; border-radius:14px; padding:24px 28px; box-shadow:0 8px 30px rgba(0,0,0,0.08); }
-        .doc-head { display:flex; justify-content:space-between; align-items:center; border-bottom:3px solid #d4af37; padding-bottom:12px; margin-bottom:16px; }
-        .meta-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:10px; background:#f8f5ff; border:1px solid #ddd6fe; border-radius:10px; padding:12px; margin-bottom:18px; }
-        table { width:100%; border-collapse:collapse; margin:12px 0; font-size:12px; }
-        th { background:#1a0d30; color:#f6d876; padding:8px; text-align:right; border:1px solid #311b58; }
-        td { padding:7px 8px; border:1px solid #e2e8f0; vertical-align:top; }
-        tr:nth-child(even) td { background:#fafafa; }
-        .sec-h { color:#1a0d30; border-right:4px solid #d4af37; padding-right:10px; margin:18px 0 8px; font-size:15px; font-weight:800; }
-        .print-bar { max-width:920px; margin:0 auto 12px; display:flex; justify-content:space-between; align-items:center; }
-        .p-btn { background:#1a0d30; color:#f6d876; border:none; padding:9px 20px; border-radius:10px; font-weight:800; cursor:pointer; }
-        @media print { .print-bar { display:none !important; } body { background:#fff; padding:0; } .doc-sheet { border:none; box-shadow:none; padding:0; } }
-      </style></head><body>
-      <div class="print-bar">
-        <span style="font-size:12.5px;color:#475569;">اختر <b>Save as PDF</b> لحفظ الوثيقة بجودة عالية أو اطبعها مباشرة.</span>
-        <button class="p-btn" onclick="window.print()">🖨️ طباعة / حفظ PDF</button>
-      </div>
-      <div class="doc-sheet">
-        <div class="doc-head">
-          <div>
-            <div style="font-size:12px;color:#7c3aed;font-weight:800;">مبادرة PARAMIND — معرفة بلا حدود.. إنسان بلا قيود</div>
-            <h1 style="margin:3px 0;font-size:20px;color:#1a0d30;">${esc(opts.title)}</h1>
-            <div style="font-size:12.5px;color:#64748b;">${esc(opts.subtitle || '')}</div>
-          </div>
-          <div style="text-align:left;font-size:11.5px;color:#64748b;">
-            <div>تاريخ التوليد: <b>${new Date().toLocaleDateString('en-CA')}</b></div>
-            <div>وثيقة إلكترونية معتمدة</div>
-          </div>
+    const docInner = `
+      <div class="pm-doc-head">
+        <div>
+          <div style="font-size:12px;color:#7c3aed;font-weight:800;">مبادرة PARAMIND — معرفة بلا حدود.. إنسان بلا قيود</div>
+          <h1 style="margin:3px 0;font-size:20px;color:#1a0d30;">${esc(opts.title)}</h1>
+          <div style="font-size:12.5px;color:#64748b;">${esc(opts.subtitle || '')}</div>
         </div>
-        ${metaRows ? `<div class="meta-grid">${metaRows}</div>` : ''}
-        ${opts.bodyHtml || ''}
-        ${buildSignatureFooterHtml(opts.signatureMode || 'FOUNDERS_ONLY', opts.trainerUid, opts.trainerName)}
-      </div></body></html>`;
+        <div style="text-align:left;font-size:11.5px;color:#64748b;">
+          <div>تاريخ التوليد: <b>${new Date().toLocaleDateString('en-CA')}</b></div>
+          <div>وثيقة إلكترونية معتمدة</div>
+        </div>
+      </div>
+      ${metaRows ? `<div class="pm-meta-grid">${metaRows}</div>` : ''}
+      ${opts.bodyHtml || ''}
+      ${buildSignatureFooterHtml(opts.signatureMode || 'FOUNDERS_ONLY', opts.trainerUid, opts.trainerName)}
+    `;
 
-    win.document.open();
-    win.document.write(html);
-    win.document.close();
+    _lastPrintableTitle = String(opts.title || 'PARAMIND_Report').replace(/[^\u0600-\u06FFa-zA-Z0-9_-]+/g, '_').slice(0, 50);
+    _lastPrintableHtml = `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"/><title>${esc(opts.title || 'تقرير PARAMIND')}</title><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap" rel="stylesheet"/><style>*{box-sizing:border-box;font-family:'Cairo',Tahoma,Arial,sans-serif;}body{margin:0;padding:18px;background:#fff;color:#0f172a;}.pm-doc-head{display:flex;justify-content:space-between;border-bottom:3px solid #d4af37;padding-bottom:12px;margin-bottom:16px;}.pm-meta-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;background:#f8f5ff;border:1px solid #ddd6fe;border-radius:10px;padding:12px;margin-bottom:18px;}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:12px;}th{background:#1a0d30;color:#f6d876;padding:8px;text-align:right;border:1px solid #311b58;}td{padding:7px 8px;border:1px solid #cbd5e1;vertical-align:top;}.sec-h{color:#1a0d30;border-right:4px solid #d4af37;padding-right:10px;margin:18px 0 8px;font-size:15px;font-weight:800;}</style></head><body>${docInner}</body></html>`;
+
+    let overlay = document.getElementById('pm-print-overlay');
+    if (!overlay) {
+      overlay = document.createElement('div');
+      overlay.id = 'pm-print-overlay';
+      document.body.appendChild(overlay);
+    }
+
+    overlay.innerHTML = `
+      <div class="pm-print-toolbar">
+        <div style="font-size:12.5px;font-weight:700;">📄 معاينة الوثيقة الرسمية — اختر <b>Save as PDF</b> عند الطباعة</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-gold btn-sm" onclick="window.print()">🖨️ طباعة / حفظ PDF</button>
+          <button type="button" class="btn btn-emerald btn-sm" onclick="PM.downloadPrintableHtml()">💾 حفظ ملف HTML</button>
+          <button type="button" class="btn btn-outline btn-sm" onclick="PM.openPrintablePopup()">↗️ نافذة مستقلة</button>
+          <button type="button" class="btn btn-danger btn-sm" onclick="PM.closePrintableReport()">✕ إغلاق</button>
+        </div>
+      </div>
+      <div class="pm-doc-sheet">${docInner}</div>
+    `;
+    overlay.classList.remove('hidden');
+  }
+
+  function closePrintableReport() {
+    const overlay = document.getElementById('pm-print-overlay');
+    if (overlay) overlay.classList.add('hidden');
+  }
+
+  function downloadPrintableHtml() {
+    if (!_lastPrintableHtml) return;
+    const blob = new Blob(['\uFEFF' + _lastPrintableHtml], { type: 'text/html;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = _lastPrintableTitle + '.html';
+    a.click();
+  }
+
+  function openPrintablePopup() {
+    if (!_lastPrintableHtml) return;
+    const w = window.open('', '_blank');
+    if (!w) { toast('المتصفح يحظر النوافذ المنبثقة — استخدم زر الطباعة المباشر.', 'warn'); return; }
+    w.document.open();
+    w.document.write(_lastPrintableHtml);
+    w.document.close();
   }
 
   function exportExcelSheets(filename, sheets) {
@@ -366,7 +445,7 @@ window.PM = (function () {
     const mod = pages[tabId];
     if (!box) return;
     if (!mod) {
-      box.innerHTML = `<div class="card"><h3 class="card-title">⏳ هذه الصفحة (${esc(tabId)}) قيد الإضافة</h3><p class="muted">سيتم تفعيلها بمجرد إضافة ملفها الخاص في الخطوات القادمة.</p></div>`;
+      box.innerHTML = `<div class="card"><h3 class="card-title">⏳ هذه الصفحة (${esc(tabId)}) قيد التحميل</h3></div>`;
       return;
     }
     box.innerHTML = mod.render();
@@ -413,6 +492,7 @@ window.PM = (function () {
   function logout(silent) {
     state.auth = null;
     state.currentUser = null;
+    state.restoringSession = false;
     state.modulesCache = {};
     try { localStorage.removeItem(SESSION_KEY); } catch (e) {}
     if (!silent) toast('تم تسجيل الخروج بنجاح.', 'info');
@@ -449,7 +529,6 @@ window.PM = (function () {
     `);
   }
 
-  // تهيئة PWA واسترجاع الجلسة عند التحميل
   window.addEventListener('DOMContentLoaded', async () => {
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('./sw.js').then(reg => reg.update()).catch(() => {});
@@ -465,18 +544,24 @@ window.PM = (function () {
       if (saved) {
         const parsedAuth = JSON.parse(saved);
         if (parsedAuth && (parsedAuth.uid || parsedAuth.email) && parsedAuth.pin) {
+          state.restoringSession = true;
           renderShell();
           try {
             const res = await api('login', {}, parsedAuth);
+            state.restoringSession = false;
             applyBootstrap(res, parsedAuth);
             renderShell();
             return;
           } catch (e) {
+            state.restoringSession = false;
             state.auth = null;
+            toast('تعذر استعادة الجلسة السابقة: ' + e.message, 'warn');
           }
         }
       }
-    } catch (e) {}
+    } catch (e) {
+      state.restoringSession = false;
+    }
     renderShell();
   });
 
@@ -484,7 +569,8 @@ window.PM = (function () {
     state, pages, registerPage, esc, toast, openModal, closeModal,
     api, verifyCertPublic, applyBootstrap, syncNow, loadModule,
     roleLabel, can, getUser, getUserName, getSignatureUrl, getChiefMeInfo,
-    buildSignatureFooterHtml, openPrintableReport, exportExcelSheets,
+    buildSignatureFooterHtml, openPrintableReport, closePrintableReport,
+    downloadPrintableHtml, openPrintablePopup, exportExcelSheets,
     navigate, renderShell, toggleSidebar, logout, installPWA, openIosInstallGuide
   };
 })();

@@ -1,15 +1,18 @@
 // ============================================================================
-// PARAMIND OS v4.2 — mod_evals.js
-// المهمة: استمارة تقييم الورش (23+4) بتبرير إلزامي < 4 وسجل المراجعة
+// PARAMIND OS v4.2 — mod_evals.js (FIXED)
+// المهمة: استمارة تقييم الورش (23+4) بتبرير إلزامي < 4 + حفظ مسودة تلقائي
 // ============================================================================
 
 (function () {
   const { esc, toast, api, state } = window.PM;
 
-  let subTab = 'form'; // 'form' | 'list'
+  const DRAFT_KEY = 'paramind_ws_eval_draft_v42';
+  let subTab = 'form';
   let editingEvalId = '';
-  let draftScores = {}; // { Q1: { score: 5, note: '' }, ... }
-  let draftOpen = {};   // { O1: '', ... }
+  let draftScores = {};
+  let draftOpen = {};
+  let draftMeta = {}; // { wsId, wsTitle, wsDate, trainerName, facilitatorName, location, workshopType, specialActivities, qSystemId }
+  let draftLoaded = false;
 
   function secKey(s) {
     const str = String(s || '');
@@ -24,30 +27,91 @@
     try { return JSON.parse(String(str || '')); } catch (e) { return fb; }
   }
 
+  // تطبيع موحّد يدعم { score: 5, note: '' } أو الرقم المباشر 5
+  function normalizeScoresMap(rawScores, rawJusts) {
+    const out = {};
+    const src = rawScores || {};
+    const jMap = rawJusts || {};
+    Object.keys(src).forEach(k => {
+      const item = src[k];
+      if (item && typeof item === 'object') {
+        out[k] = {
+          score: Number(item.score || 0),
+          note: String(item.note || jMap[k] || '')
+        };
+      } else {
+        out[k] = {
+          score: Number(item || 0),
+          note: String(jMap[k] || '')
+        };
+      }
+    });
+    return out;
+  }
+
+  function loadDraftIfReady() {
+    if (draftLoaded || editingEvalId) return;
+    draftLoaded = true;
+    try {
+      const raw = localStorage.getItem(DRAFT_KEY);
+      if (!raw) return;
+      const d = JSON.parse(raw);
+      if (d.scores) draftScores = normalizeScoresMap(d.scores);
+      if (d.open) draftOpen = d.open;
+      if (d.meta) draftMeta = d.meta;
+    } catch (e) {}
+  }
+
+  function saveDraft() {
+    if (editingEvalId) return; // لا نكتب مسودة فوق وضع تعديل سجل سابق
+    try {
+      const val = (id) => (document.getElementById(id) ? document.getElementById(id).value : (draftMeta[id] || ''));
+      draftMeta = {
+        wsId: val('we-ws-id'),
+        wsTitle: val('we-ws-title'),
+        wsDate: val('we-ws-date'),
+        trainerName: val('we-trainer'),
+        facilitatorName: val('we-facilitator'),
+        location: val('we-location'),
+        workshopType: val('we-type'),
+        specialActivities: val('we-activities'),
+        qSystemId: val('we-qid')
+      };
+      localStorage.setItem(DRAFT_KEY, JSON.stringify({
+        scores: draftScores,
+        open: draftOpen,
+        meta: draftMeta
+      }));
+    } catch (e) {}
+  }
+
+  function clearDraftStorage() {
+    draftScores = {};
+    draftOpen = {};
+    draftMeta = {};
+    try { localStorage.removeItem(DRAFT_KEY); } catch (e) {}
+  }
+
   function calcLiveAvgs() {
     const qs = state.evalQuestions || [];
     const buckets = { SEC1: [], SEC2: [], SEC3: [] };
     qs.forEach(q => {
       if (String(q.type || 'SCALE_5') === 'TEXT') return;
       const k = secKey(q.section);
-      const val = Number(draftScores[q.id] && draftScores[q.id].score);
+      const raw = draftScores[q.id];
+      const val = Number(raw && typeof raw === 'object' ? raw.score : raw);
       if (buckets[k] && val >= 1 && val <= 5) buckets[k].push(val);
     });
     const avg = arr => arr.length ? (arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(2) : '0.00';
     const all = buckets.SEC1.concat(buckets.SEC2, buckets.SEC3);
-    return {
-      s1: avg(buckets.SEC1),
-      s2: avg(buckets.SEC2),
-      s3: avg(buckets.SEC3),
-      all: avg(all),
-      answered: all.length
-    };
+    return { s1: avg(buckets.SEC1), s2: avg(buckets.SEC2), s3: avg(buckets.SEC3), all: avg(all), answered: all.length };
   }
 
   PM.registerPage('workshop_eval', {
     title: 'تقييم الورش (M&E)',
     icon: '📝',
     render() {
+      loadDraftIfReady();
       const u = state.currentUser;
       const canReview = u.role === 'FOUNDER' || u.role === 'ME_LEADER' || u.canEditWorkshopEvals;
       const qs = state.evalQuestions || [];
@@ -59,13 +123,19 @@
       };
       const avgs = calcLiveAvgs();
       const editRec = editingEvalId ? state.workshopEvals.find(x => String(x.evalId) === editingEvalId) : null;
+      const m = editRec ? {
+        wsId: editRec.wsId, wsTitle: editRec.wsTitle, wsDate: editRec.wsDate,
+        trainerName: editRec.trainerName, facilitatorName: editRec.facilitatorName,
+        location: editRec.location, workshopType: editRec.workshopType,
+        specialActivities: editRec.specialActivities, qSystemId: editRec.qSystemId
+      } : draftMeta;
 
       return `
         <div class="card">
           <div class="card-header">
             <div>
               <h2 class="card-title">📝 نظام تقييم الورش التدريبية (معيار الجودة 23 + 4)</h2>
-              <div class="muted">قاعدة الجودة الصارمة: أي تقييم أقل من 4 نجوم (1، 2، أو 3) يُلزم كتابة تبرير موضوعي واضح.</div>
+              <div class="muted">يتم حفظ مسودتك تلقائياً أثناء التعبئة؛ وأي تقييم أقل من 4 نجوم يُلزم بتبرير واضح.</div>
             </div>
             <div class="tabs-bar" style="margin:0;border:none;padding:0;">
               <button class="tab-btn ${subTab === 'form' ? 'active' : ''}" onclick="PM.pages.workshop_eval.switchSub('form')">${editRec ? '✏️ تعديل التقييم' : '➕ تعبئة تقييم جديد'}</button>
@@ -77,9 +147,14 @@
             ${editRec ? `
               <div style="background:rgba(245,158,11,0.14);border:1px solid var(--warn);border-radius:12px;padding:10px 14px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
                 <span>✏️ وضع التعديل والمراجعة للتقييم: <b class="mono">${esc(editRec.evalId)}</b> (المقيّم الأصلي: <b>${esc(editRec.evaluatorName)}</b>)</span>
-                <button class="btn btn-outline btn-sm" onclick="PM.pages.workshop_eval.resetForm()">إلغاء التعديل والبدء بجديد</button>
+                <button type="button" class="btn btn-outline btn-sm" onclick="PM.pages.workshop_eval.resetForm()">إلغاء التعديل والبدء بجديد</button>
               </div>
-            ` : ''}
+            ` : `
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+                <span class="badge b-ok">💾 حفظ مسودة تلقائي مفعّل</span>
+                <button type="button" class="btn btn-outline btn-sm" onclick="PM.pages.workshop_eval.resetForm()">🧹 مسح المسودة والبدء من جديد</button>
+              </div>
+            `}
 
             <div class="grid-4" style="margin-bottom:14px;">
               <div class="kpi-box"><div><div class="kpi-lbl">المحور 1 (المحتوى)</div><div class="kpi-num" id="we-avg-s1">${avgs.s1}</div></div></div>
@@ -94,41 +169,17 @@
                   <label>اختر الورشة من الجدول *</label>
                   <select id="we-ws-id" onchange="PM.pages.workshop_eval.onPickWorkshop()" ${editRec ? 'disabled' : ''}>
                     <option value="">-- اختر الورشة --</option>
-                    ${state.workshops.map(w => `<option value="${esc(w.wsId)}" ${(editRec && editRec.wsId === w.wsId) ? 'selected' : ''}>${esc(w.wsId)} — ${esc(w.title)} (${esc(w.date)})</option>`).join('')}
+                    ${state.workshops.map(w => `<option value="${esc(w.wsId)}" ${(m.wsId === w.wsId) ? 'selected' : ''}>${esc(w.wsId)} — ${esc(w.title)} (${esc(w.date)})</option>`).join('')}
                   </select>
                 </div>
-                <div class="field">
-                  <label>عنوان الورشة *</label>
-                  <input type="text" id="we-ws-title" required value="${esc(editRec ? editRec.wsTitle : '')}" />
-                </div>
-                <div class="field">
-                  <label>تاريخ الورشة *</label>
-                  <input type="date" id="we-ws-date" required value="${esc(editRec ? editRec.wsDate : '')}" />
-                </div>
-                <div class="field">
-                  <label>المدرب</label>
-                  <input type="text" id="we-trainer" value="${esc(editRec ? editRec.trainerName : '')}" />
-                </div>
-                <div class="field">
-                  <label>الميسّر الأساسي</label>
-                  <input type="text" id="we-facilitator" value="${esc(editRec ? editRec.facilitatorName : '')}" />
-                </div>
-                <div class="field">
-                  <label>مكان/منصة الانعقاد</label>
-                  <input type="text" id="we-location" value="${esc(editRec ? editRec.location : 'Google Meet')}" />
-                </div>
-                <div class="field">
-                  <label>نوع الورشة</label>
-                  <input type="text" id="we-type" value="${esc(editRec ? editRec.workshopType : 'أونلاين تفاعلية')}" />
-                </div>
-                <div class="field">
-                  <label>الأنشطة الخاصة / الملاحظة</label>
-                  <input type="text" id="we-activities" value="${esc(editRec ? editRec.specialActivities : '')}" placeholder="تمارين كسر جمود، نقاش مفتوح..." />
-                </div>
-                <div class="field">
-                  <label>رقم مهمة الطابور (إن وجد)</label>
-                  <input type="text" id="we-qid" dir="ltr" value="${esc(editRec ? editRec.qSystemId : '')}" />
-                </div>
+                <div class="field"><label>عنوان الورشة *</label><input type="text" id="we-ws-title" required value="${esc(m.wsTitle || '')}" oninput="PM.pages.workshop_eval.onMetaChange()" /></div>
+                <div class="field"><label>تاريخ الورشة *</label><input type="date" id="we-ws-date" required value="${esc(m.wsDate || '')}" oninput="PM.pages.workshop_eval.onMetaChange()" /></div>
+                <div class="field"><label>المدرب</label><input type="text" id="we-trainer" value="${esc(m.trainerName || '')}" oninput="PM.pages.workshop_eval.onMetaChange()" /></div>
+                <div class="field"><label>الميسّر الأساسي</label><input type="text" id="we-facilitator" value="${esc(m.facilitatorName || '')}" oninput="PM.pages.workshop_eval.onMetaChange()" /></div>
+                <div class="field"><label>مكان/منصة الانعقاد</label><input type="text" id="we-location" value="${esc(m.location || 'Google Meet')}" oninput="PM.pages.workshop_eval.onMetaChange()" /></div>
+                <div class="field"><label>نوع الورشة</label><input type="text" id="we-type" value="${esc(m.workshopType || 'أونلاين تفاعلية')}" oninput="PM.pages.workshop_eval.onMetaChange()" /></div>
+                <div class="field"><label>الأنشطة الخاصة / الملاحظة</label><input type="text" id="we-activities" value="${esc(m.specialActivities || '')}" placeholder="تمارين كسر جمود، نقاش مفتوح..." oninput="PM.pages.workshop_eval.onMetaChange()" /></div>
+                <div class="field"><label>رقم مهمة الطابور (إن وجد)</label><input type="text" id="we-qid" dir="ltr" value="${esc(m.qSystemId || '')}" oninput="PM.pages.workshop_eval.onMetaChange()" /></div>
               </div>
 
               ${['SEC1', 'SEC2', 'SEC3'].map(sk => {
@@ -137,9 +188,11 @@
                 return `
                   <div class="card" style="background:rgba(11,4,22,0.55);margin-top:12px;">
                     <h4 style="margin:0 0 12px;color:var(--gold-light);">${esc(secTitles[sk])}</h4>
-                    ${secQs.map((q, idx) => {
-                      const cur = draftScores[q.id] || { score: 0, note: '' };
-                      const needNote = cur.score > 0 && cur.score < 4;
+                    ${secQs.map(q => {
+                      const raw = draftScores[q.id];
+                      const scVal = Number(raw && typeof raw === 'object' ? raw.score : (raw || 0));
+                      const noteVal = String((raw && typeof raw === 'object' ? raw.note : '') || '');
+                      const needNote = scVal > 0 && scVal < 4;
                       return `
                         <div style="padding:10px 0;border-top:1px solid var(--border-soft);">
                           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
@@ -148,13 +201,13 @@
                             </div>
                             <div class="star-group" id="stars-${esc(q.id)}">
                               ${[1, 2, 3, 4, 5].map(n => {
-                                const cls = cur.score === n ? (n < 4 ? 'low-selected' : 'selected') : '';
+                                const cls = scVal === n ? (n < 4 ? 'low-selected' : 'selected') : '';
                                 return `<button type="button" class="star-btn ${cls}" onclick="PM.pages.workshop_eval.setScore('${esc(q.id)}', ${n})">${n}</button>`;
                               }).join('')}
                             </div>
                           </div>
-                          <div id="note-wrap-${esc(q.id)}" class="${needNote || cur.note ? '' : 'hidden'}" style="margin-top:8px;">
-                            <input type="text" id="note-inp-${esc(q.id)}" value="${esc(cur.note || '')}"
+                          <div id="note-wrap-${esc(q.id)}" class="${needNote || noteVal ? '' : 'hidden'}" style="margin-top:8px;">
+                            <input type="text" id="note-inp-${esc(q.id)}" value="${esc(noteVal)}"
                               oninput="PM.pages.workshop_eval.setNote('${esc(q.id)}', this.value)"
                               placeholder="${needNote ? '⚠️ تبرير إلزامي: لماذا كان التقييم أقل من 4 نجوم؟' : 'ملاحظة إضافية (اختياري)...'}"
                               style="${needNote ? 'border-color:var(--err);' : ''}" />
@@ -204,25 +257,14 @@
             <div class="table-wrap">
               <table>
                 <thead>
-                  <tr>
-                    <th>الورشة والتاريخ</th>
-                    <th>المقيّم</th>
-                    <th>م1 (محتوى)</th>
-                    <th>م2 (مدرب)</th>
-                    <th>م3 (تيسير)</th>
-                    <th>المتوسط</th>
-                    <th>الحالة</th>
-                    <th>إجراءات</th>
-                  </tr>
+                  <tr><th>الورشة والتاريخ</th><th>المقيّم</th><th>م1 (محتوى)</th><th>م2 (مدرب)</th><th>م3 (تيسير)</th><th>المتوسط</th><th>الحالة</th><th>إجراءات</th></tr>
                 </thead>
                 <tbody>
                   ${state.workshopEvals.length ? state.workshopEvals.slice().reverse().map(ev => `
                     <tr>
                       <td><b>${esc(ev.wsTitle)}</b><br><span class="muted mono" style="font-size:11px;">${esc(ev.wsId)} • ${esc(ev.wsDate)}</span></td>
                       <td>${esc(ev.evaluatorName)}<br><span class="muted" style="font-size:11px;">${esc(String(ev.submittedAt || '').slice(0, 16).replace('T', ' '))}</span></td>
-                      <td>${esc(ev.sec1Avg)}</td>
-                      <td>${esc(ev.sec2Avg)}</td>
-                      <td>${esc(ev.sec3Avg)}</td>
+                      <td>${esc(ev.sec1Avg)}</td><td>${esc(ev.sec2Avg)}</td><td>${esc(ev.sec3Avg)}</td>
                       <td><span class="badge b-gold">${esc(ev.overallAvg)} / 5</span></td>
                       <td><span class="badge ${ev.status === 'APPROVED' ? 'b-ok' : 'b-warn'}">${esc(ev.status)}</span></td>
                       <td>
@@ -240,10 +282,8 @@
         </div>
       `;
     },
-    switchSub(t) {
-      subTab = t;
-      PM.navigate('workshop_eval');
-    },
+    switchSub(t) { subTab = t; PM.navigate('workshop_eval'); },
+    onMetaChange() { saveDraft(); },
     onPickWorkshop() {
       const wsId = document.getElementById('we-ws-id')?.value;
       const w = state.workshops.find(x => String(x.wsId) === String(wsId));
@@ -252,14 +292,19 @@
       document.getElementById('we-ws-date').value = w.date || '';
       document.getElementById('we-trainer').value = w.trainerName + (w.coTrainerName ? ' و ' + w.coTrainerName : '');
       document.getElementById('we-facilitator').value = PM.getUserName(w.facilitatorUid);
+      saveDraft();
     },
     setScore(qId, score) {
-      draftScores[qId] = Object.assign({}, draftScores[qId] || {}, { score: score });
+      const prev = draftScores[qId];
+      const prevNote = prev && typeof prev === 'object' ? prev.note : '';
+      draftScores[qId] = { score: score, note: prevNote || '' };
+      saveDraft();
+
       const grp = document.getElementById('stars-' + qId);
       if (grp) {
         Array.from(grp.children).forEach((btn, i) => {
           const n = i + 1;
-          btn.className = 'star-btn' + (n === score ? (score < 4 ? ' low-selected' : ' selected') : '');
+          btn.className = 'star-btn' + (n === score ? (score < 4 ? 'low-selected' : 'selected') : '');
         });
       }
       const nw = document.getElementById('note-wrap-' + qId);
@@ -276,15 +321,18 @@
       const al = document.getElementById('we-avg-all'); if (al) al.textContent = av.all;
     },
     setNote(qId, val) {
-      draftScores[qId] = Object.assign({}, draftScores[qId] || {}, { note: val });
+      const prev = draftScores[qId];
+      const prevScore = prev && typeof prev === 'object' ? prev.score : Number(prev || 0);
+      draftScores[qId] = { score: prevScore, note: val };
+      saveDraft();
     },
     setOpen(qId, val) {
       draftOpen[qId] = val;
+      saveDraft();
     },
     resetForm() {
       editingEvalId = '';
-      draftScores = {};
-      draftOpen = {};
+      clearDraftStorage();
       subTab = 'form';
       PM.navigate('workshop_eval');
     },
@@ -292,24 +340,22 @@
       const ev = state.workshopEvals.find(x => String(x.evalId) === String(evalId));
       if (!ev) return;
       editingEvalId = ev.evalId;
-      draftScores = safeParse(ev.scoresJson, {});
-      draftOpen = safeParse(ev.openJson, {});
+      draftScores = normalizeScoresMap(safeParse(ev.scoresJson, {}), safeParse(ev.justificationsJson, {}));
+      draftOpen = safeParse(ev.openJson || ev.section4Json, {});
       subTab = 'form';
       PM.navigate('workshop_eval');
     },
     viewEval(evalId) {
       const ev = state.workshopEvals.find(x => String(x.evalId) === String(evalId));
       if (!ev) return;
-      const sc = safeParse(ev.scoresJson, {});
-      const op = safeParse(ev.openJson, {});
+      const sc = normalizeScoresMap(safeParse(ev.scoresJson, {}), safeParse(ev.justificationsJson, {}));
+      const op = safeParse(ev.openJson || ev.section4Json, {});
       const rows = (state.evalQuestions || []).filter(q => secKey(q.section) !== 'OPEN').map(q => {
         const item = sc[q.id] || {};
-        const val = typeof item === 'object' ? item.score : item;
-        const note = typeof item === 'object' ? item.note : '';
         return `<tr>
           <td class="mono">${esc(q.id)}</td>
-          <td>${esc(q.text)}${note ? `<div style="color:#fca5a5;font-size:11.5px;margin-top:3px;">التبرير: ${esc(note)}</div>` : ''}</td>
-          <td><b>${esc(val || '—')}</b> / 5</td>
+          <td>${esc(q.text)}${item.note ? `<div style="color:#fca5a5;font-size:11.5px;margin-top:3px;">التبرير: ${esc(item.note)}</div>` : ''}</td>
+          <td><b>${esc(item.score || '—')}</b> / 5</td>
         </tr>`;
       }).join('');
       const openHtml = (state.evalQuestions || []).filter(q => secKey(q.section) === 'OPEN').map(q =>
@@ -321,7 +367,7 @@
         <div class="muted" style="margin-bottom:10px;">المقيّم: <b>${esc(ev.evaluatorName)}</b> | المتوسط العام: <b class="gold-text">${esc(ev.overallAvg)}/5</b></div>
         <div class="table-wrap" style="margin-bottom:12px;"><table><thead><tr><th>#</th><th>المعيار والتبرير</th><th>التقييم</th></tr></thead><tbody>${rows}</tbody></table></div>
         <div class="card" style="background:rgba(11,4,22,0.7);margin-bottom:12px;">${openHtml}</div>
-        ${ev.headMeComment ? `<div class="badge b-info" style="width:100%;padding:10px;margin-bottom:10px;">تعليق رئاسة التقييم: ${esc(ev.headMeComment)}</div>` : ''}
+        ${ev.headMeComment ? `<div class="badge b-info" style="width:100%;padding:10px;margin-bottom:10px;white-space:normal;">تعليق رئاسة التقييم: ${esc(ev.headMeComment)}</div>` : ''}
         <div style="text-align:left;"><button class="btn btn-gold" onclick="PM.closeModal()">إغلاق</button></div>
       `);
     },
@@ -359,8 +405,7 @@
         }
         toast(editingEvalId ? 'تم تحديث واعتماد التقييم بنجاح ✅' : 'تم حفظ تقييم الورشة بنجاح (المتوسط: ' + res.overallAvg + '/5) ✅', 'ok');
         editingEvalId = '';
-        draftScores = {};
-        draftOpen = {};
+        clearDraftStorage();
         subTab = 'list';
         PM.navigate('workshop_eval');
       } catch (err) {

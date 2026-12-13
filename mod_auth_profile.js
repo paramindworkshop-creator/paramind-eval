@@ -1,21 +1,32 @@
 // ============================================================================
-// PARAMIND OS v4.2 — mod_auth_profile.js
-// المهمة: تسجيل الدخول، التحقق العام من الشهادات، والملف الشخصي والتواقيع
+// PARAMIND OS v4.2 — mod_auth_profile.js (FIXED)
+// المهمة: تسجيل الدخول، مؤشر استعادة الجلسة، التحقق العام، والملف الشخصي
 // ============================================================================
 
 (function () {
   const { esc, toast, api, state, applyBootstrap, roleLabel, getSignatureUrl } = window.PM;
 
-  let authTab = 'login'; // 'login' | 'verify'
+  let authTab = 'login';
   let sigCanvasCtx = null;
   let sigDrawing = false;
   let sigDirty = false;
 
-  // ---------------- 1. شاشة الدخول والتحقق العام ----------------
   window.PM.registerPage('_auth', {
     title: 'تسجيل الدخول',
     icon: '🔐',
     render() {
+      if (state.restoringSession) {
+        return `
+          <div class="auth-card" style="text-align:center;padding:40px 24px;">
+            <img src="icon-512.png" alt="PARAMIND" class="brand-logo-lg" onerror="this.style.display='none';" />
+            <h2 class="gold-text" style="margin:14px 0 8px;">PARAMIND OS</h2>
+            <div style="margin:18px 0;"><span class="spinner"></span></div>
+            <div style="font-weight:800;color:var(--gold-light);margin-bottom:6px;">⏳ جارٍ التحقق من الجلسة والمزامنة مع السحابة...</div>
+            <div class="muted">يرجى الانتظار لحظة</div>
+          </div>
+        `;
+      }
+
       return `
         <div class="auth-card">
           <div class="brand-center">
@@ -42,7 +53,7 @@
                   <button type="button" class="btn btn-outline btn-sm" onclick="const el=document.getElementById('login-pin');el.type=el.type==='password'?'text':'password';">👁️</button>
                 </div>
               </div>
-              <div id="login-error-box" class="badge b-err hidden" style="width:100%;justify-content:center;padding:8px;margin-bottom:12px;border-radius:10px;"></div>
+              <div id="login-error-box" class="badge b-err hidden" style="width:100%;justify-content:center;padding:8px;margin-bottom:12px;border-radius:10px;white-space:normal;text-align:center;"></div>
               <button type="submit" id="btn-login-submit" class="btn btn-gold" style="width:100%;padding:12px;font-size:15px;">
                 تسجيل الدخول إلى المنظومة
               </button>
@@ -63,6 +74,7 @@
       `;
     },
     onMount() {
+      if (state.restoringSession) return;
       const params = new URLSearchParams(window.location.search);
       const vSerial = params.get('verify');
       if (vSerial && authTab !== 'verify') {
@@ -138,12 +150,11 @@
           box.innerHTML = `<div class="card" style="border-color:var(--err);background:rgba(239,68,68,0.12);margin:0;"><b style="color:#fca5a5;">❌ ${esc(res.message || res.error || 'الشهادة غير صالحة أو ملغاة.')}</b></div>`;
         }
       } catch (err) {
-        box.innerHTML = `<div class="badge b-err" style="width:100%;padding:10px;">تعذر الفحص: ${esc(err.message)}</div>`;
+        box.innerHTML = `<div class="badge b-err" style="width:100%;padding:10px;white-space:normal;">تعذر الفحص: ${esc(err.message)}</div>`;
       }
     }
   });
 
-  // مزامنة تواقيع signatures.js إلى الشيت تلقائياً عند أول دخول للمؤسس
   async function autoSyncInitialSignaturesIfNeeded() {
     const u = state.currentUser;
     const fb = window.PARAMIND_SIGNATURES || {};
@@ -165,7 +176,6 @@
     } catch (e) {}
   }
 
-  // ---------------- 2. صفحة لوحتي وملفي الشخصي ----------------
   PM.registerPage('profile', {
     title: 'لوحتي وملفي الشخصي',
     icon: '🪪',
@@ -194,7 +204,7 @@
           </div>
           <div class="kpi-box">
             <div><div class="kpi-lbl">التنبيهات والإنذارات</div>
-              <div style="display:flex;gap:6px;margin-top:6px;">
+              <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;">
                 <span class="badge b-ok">أخضر: ${u.greenWarnings || 0}/5</span>
                 <span class="badge b-warn">أصفر: ${u.yellowWarnings || 0}/3</span>
                 <span class="badge b-err">أحمر: ${u.redWarnings || 0}</span>
@@ -213,13 +223,12 @@
         </div>
 
         <div class="grid-2">
-          <!-- البطاقة الشخصية -->
           <div class="card">
             <div class="card-header">
               <h3 class="card-title">🪪 البطاقة التعريفية الرسمية</h3>
               ${statusBadge}
             </div>
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:13px;">
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;font-size:13px;">
               <div><span class="muted">الاسم الكامل:</span><br><b>${esc(u.name)}</b></div>
               <div><span class="muted">الرقم الوظيفي:</span><br><b class="mono gold-text">${esc(u.uid)}</b></div>
               <div><span class="muted">القسم:</span><br><b>${esc(u.department)}</b></div>
@@ -228,7 +237,10 @@
               <div><span class="muted">تاريخ الانضمام:</span><br><b>${esc(u.joinDate || '—')}</b></div>
               <div><span class="muted">المحافظة:</span><br><b>${esc(u.gov || '—')}</b></div>
               <div><span class="muted">التخصص / MBTI:</span><br><b>${esc(u.spec || '—')} (${esc(u.mbti || '—')})</b></div>
-              <div style="grid-column:span 2;"><span class="muted">البريد الإلكتروني:</span> <b dir="ltr">${esc(u.email)}</b> | <span class="muted">الهاتف:</span> <b dir="ltr">${esc(u.phone || '—')}</b></div>
+              <div style="grid-column:1 / -1;word-break:break-word;">
+                <span class="muted">البريد الإلكتروني:</span> <b dir="ltr">${esc(u.email)}</b>
+                <br><span class="muted">الهاتف:</span> <b dir="ltr">${esc(u.phone || '—')}</b>
+              </div>
             </div>
             <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:16px;padding-top:12px;border-top:1px solid var(--border-soft);">
               <button class="btn ${u.status === 'ON_LEAVE' ? 'btn-emerald' : 'btn-outline'} btn-sm" onclick="PM.pages.profile.toggleLeave()">
@@ -238,7 +250,6 @@
             </div>
           </div>
 
-          <!-- شريط الأهلية للترقية ومدونة السلوك -->
           <div class="card">
             <div class="card-header">
               <h3 class="card-title">🏅 مسار الأهلية للترقية ومدونة السلوك</h3>
@@ -317,9 +328,7 @@
 
       const getPos = (e) => {
         const rect = canvas.getBoundingClientRect();
-        const scaleX = canvas.width / rect.width;
-        const scaleY = canvas.height / rect.height;
-        return { x: (e.clientX - rect.left) * scaleX, y: (e.clientY - rect.top) * scaleY };
+        return { x: (e.clientX - rect.left) * (canvas.width / rect.width), y: (e.clientY - rect.top) * (canvas.height / rect.height) };
       };
 
       canvas.onpointerdown = (e) => {
@@ -375,9 +384,7 @@
       const dataUrl = canvas.toDataURL('image/png');
       try {
         const res = await api('saveSignature', { imageDataUrl: dataUrl });
-        if (res.signature) {
-          state.signatures[res.uid] = res.signature;
-        }
+        if (res.signature) state.signatures[res.uid] = res.signature;
         toast('تم حفظ توقيعك الإلكتروني واعتماده بنجاح ✅', 'ok');
         PM.navigate('profile');
       } catch (e) { toast(e.message, 'err'); }
