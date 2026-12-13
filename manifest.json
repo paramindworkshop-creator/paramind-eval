@@ -1,10 +1,12 @@
 {
-  "name": "PARAMIND | نظام التقييم والمتابعة الشاملة",
-  "short_name": "Paramind M&E",
+  "name": "PARAMIND OS | المنظومة المؤسسية والتقييم الشامل",
+  "short_name": "PARAMIND",
   "start_url": "./index.html",
+  "scope": "./",
   "display": "standalone",
-  "background_color": "#0e061b",
-  "theme_color": "#120822",
+  "orientation": "portrait",
+  "background_color": "#0b0416",
+  "theme_color": "#150525",
   "dir": "rtl",
   "lang": "ar",
   "icons": [
@@ -12,7 +14,13 @@
       "src": "icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }
